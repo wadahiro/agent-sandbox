@@ -15,7 +15,7 @@ commands:
   install NAME [what]   install claude, codex, ast-grep and/or mise (fetched and verified on the host, then copied into the VM)
   allow NAME [-preset P] [-remove] [REGEX[:ports]...]   show or change the VM's allow list (applied immediately)
   login NAME AGENT      open a login window, log in inside the VM, move the real credentials to the host
-  run NAME AGENT [...]  run claude or codex in the VM with dummy credentials (the proxy injects the real ones)
+  run NAME [-autonomy ask|edits|allowlist|full] AGENT [...]   run claude or codex in the VM with dummy credentials (the proxy injects the real ones)
   shell NAME [cmd...]   open a shell (or run a command) in the VM
   ls                    list the VMs asb manages
   doctor NAME [-boot]   verify the isolation of a running VM (-boot: also probe the boot window, ~4 min)

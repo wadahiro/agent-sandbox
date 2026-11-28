@@ -456,10 +456,13 @@ func findSecrets(instance string, secrets []string) ([]string, error) {
 
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	autonomy := fs.String("autonomy", "ask", "how far the agent may act without asking: ask, edits, allowlist, full (see docs)")
 	name, rest, err := needName(fs, args)
 	if err != nil {
 		return err
 	}
+	fs.Parse(rest)
+	rest = fs.Args()
 	if len(rest) == 0 || !isAgent(rest[0]) {
 		return fmt.Errorf("usage: asb run NAME %s [args...]", strings.Join(knownAgents, "|"))
 	}
@@ -496,8 +499,21 @@ func cmdRun(args []string) error {
 		if err := syncClaudeConfig(spec.Instance()); err != nil {
 			return err
 		}
+		// Appended last: --allowedTools takes a variable number of values and would swallow a following prompt.
+		agentArgs = append(agentArgs, autonomyArgsClaude(*autonomy, agentArgs)...)
 		if !hasModelFlag(agentArgs) {
 			agentArgs = append([]string{"--model", "sonnet"}, agentArgs...)
+		}
+	}
+	if agent == "codex" {
+		agentArgs = append(autonomyArgsCodex(*autonomy, agentArgs), agentArgs...)
+	}
+	if *autonomy == "full" {
+		fmt.Fprintln(os.Stderr, "asb: autonomy=full: nothing asks before acting; the VM boundary (egress allow list, no credentials, no sudo) is the only guard.")
+		for _, m := range spec.Mounts {
+			if m.Writable {
+				fmt.Fprintf(os.Stderr, "asb: note: %s is writable from the VM; review what the agent changed there (hooks, .git/config, mise.toml) before running host tools on it.\n", m.Path)
+			}
 		}
 	}
 	var script string
@@ -605,3 +621,54 @@ tmp = p + ".new"
 json.dump(cur, open(tmp, "w"), indent=2)
 os.replace(tmp, p)
 `
+
+func hasAnyFlag(args []string, names ...string) bool {
+	for _, a := range args {
+		for _, n := range names {
+			if a == n || strings.HasPrefix(a, n+"=") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// autonomyArgsClaude maps an autonomy level to Claude Code flags. These levels do not depend on the automatic
+// classifier that "auto" mode uses, so they work with any provider configuration. Flags the caller gave win.
+//
+//	ask       Claude Code's normal prompts.
+//	edits     file edits are accepted; other actions still ask.
+//	allowlist never asks: tools on the allow list run, everything else is denied and reported to the agent.
+//	full      everything runs without asking (whether deny rules still apply must be verified on the installed version).
+func autonomyArgsClaude(level string, user []string) []string {
+	if hasAnyFlag(user, "--permission-mode", "--dangerously-skip-permissions", "--allowedTools", "--allowed-tools") {
+		return nil
+	}
+	switch level {
+	case "edits":
+		return []string{"--permission-mode", "acceptEdits"}
+	case "allowlist":
+		return []string{"--permission-mode", "dontAsk", "--allowedTools",
+			"Read Edit Write Glob Grep Bash(asb-logged:*) Bash(mise:*) Bash(ast-grep:*) Bash(rg:*) Bash(fd:*) Bash(jq:*) " +
+				"Bash(git add:*) Bash(git commit:*) Bash(git status:*) Bash(git diff:*) Bash(git log:*) Bash(git show:*) " +
+				"Bash(docker:*) Bash(ls:*) Bash(cat:*) Bash(head:*) Bash(tail:*) Bash(sed:*) Bash(wc:*) Bash(mkdir:*) Bash(tree:*)"}
+	case "full":
+		return []string{"--permission-mode", "bypassPermissions"}
+	}
+	return nil
+}
+
+func autonomyArgsCodex(level string, user []string) []string {
+	if hasAnyFlag(user, "-a", "--ask-for-approval", "-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--approve-for-me") {
+		return nil
+	}
+	switch level {
+	case "edits":
+		return []string{"-a", "on-request", "-s", "workspace-write"}
+	case "allowlist":
+		return []string{"-a", "never", "-s", "workspace-write"}
+	case "full":
+		return []string{"--dangerously-bypass-approvals-and-sandbox"}
+	}
+	return nil
+}
