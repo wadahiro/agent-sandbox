@@ -1,0 +1,243 @@
+package vm
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+func baseSpec() Spec {
+	return Spec{Name: "dev", Slot: 2, CPUs: 2, MemoryGiB: 4, DiskGiB: 30, HostGateway: DefaultGateway, Ports: PortsFor(2)}
+}
+
+func TestValidateName(t *testing.T) {
+	for _, ok := range []string{"dev", "a", "my-project1"} {
+		if err := ValidateName(ok); err != nil {
+			t.Errorf("%q should be valid: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "Dev", "1abc", "a b", "../x", "a/b", "a_b", strings.Repeat("a", 40), "-a"} {
+		if ValidateName(bad) == nil {
+			t.Errorf("%q should be rejected", bad)
+		}
+	}
+}
+
+func TestPortsDoNotOverlapEachOtherOrTheSpikePorts(t *testing.T) {
+	seen := map[int]bool{18853: true, 18888: true, 18889: true, 18890: true, 18891: true}
+	for slot := 0; slot < MaxVMs; slot++ {
+		for _, p := range PortsFor(slot).All() {
+			if seen[p] {
+				t.Fatalf("port %d (slot %d) overlaps", p, slot)
+			}
+			seen[p] = true
+		}
+	}
+}
+
+func TestAllocateSlotSkipsUsedSlots(t *testing.T) {
+	s, err := AllocateSlot(map[int]bool{0: true, 1: true})
+	if err != nil || s < 2 {
+		t.Fatalf("slot=%d err=%v", s, err)
+	}
+}
+
+func parse(t *testing.T, y []byte) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := yaml.Unmarshal(y, &m); err != nil {
+		t.Fatalf("generated Lima YAML is not valid YAML: %v\n%s", err, y)
+	}
+	return m
+}
+
+func TestLimaYAMLIsValidAndLocksTheVMDown(t *testing.T) {
+	y, err := baseSpec().LimaYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := parse(t, y)
+	if m["vmType"] != "vz" {
+		t.Errorf("vmType = %v", m["vmType"])
+	}
+	prov := m["provision"].([]any)
+	if len(prov) != 4 {
+		t.Fatalf("provision entries = %d", len(prov))
+	}
+	lock := prov[0].(map[string]any)
+	if lock["mode"] != "system" {
+		t.Error("the lockdown must be the first provision and run as root")
+	}
+	script := lock["script"].(string)
+	for _, want := range []string{
+		"/etc/sudoers.d/99-asb-deny", "ALL, !root ALL=(ALL:ALL) !ALL", "visudo -cf", "asb-egress.service",
+		"Before=network-pre.target systemd-user-sessions.service", "iptables -P OUTPUT DROP", "ip6tables -P OUTPUT DROP",
+		"--to-destination $GW:19121", "--to-destination $GW:19122", "--to-destination $GW:19123", "GW=192.168.5.2",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("lockdown script is missing %q", want)
+		}
+	}
+	// DROP must be set before the rules are flushed (fail closed)
+	if strings.Index(script, "iptables -P OUTPUT DROP") > strings.Index(script, "iptables -F OUTPUT") {
+		t.Error("the default policy must become DROP before the chains are flushed")
+	}
+	if strings.Contains(script, "\n/usr/local/sbin/asb-egress\n") {
+		t.Error("the lockdown step must only enable the egress unit; the rules are applied after the bootstrap step")
+	}
+	if !strings.Contains(prov[1].(map[string]any)["script"].(string), "/var/lib/asb-bootstrapped") {
+		t.Error("the bootstrap must run only once")
+	}
+	if !strings.Contains(prov[2].(map[string]any)["script"].(string), "/usr/local/sbin/asb-egress") {
+		t.Error("the egress rules must be applied right after the bootstrap")
+	}
+	if prov[3].(map[string]any)["mode"] != "user" {
+		t.Error("rootless Docker setup must run as the user")
+	}
+	if strings.Contains(string(y), "template:") || strings.Contains(string(y), "guestSocket") {
+		t.Error("the definition must be self-contained and must not forward any guest socket (such as the Docker socket) to the host")
+	}
+}
+
+func TestLimaYAMLMountsAndForwards(t *testing.T) {
+	s := baseSpec()
+	y, _ := s.LimaYAML()
+	if m := parse(t, y); len(m["mounts"].([]any)) != 0 {
+		t.Error("a VM without mounts must not mount anything (the default Lima template mounts the home directory)")
+	}
+	s.Mounts = []Mount{{Path: "/work/p", Writable: true}, {Path: "/refs/x", Writable: false}}
+	s.Forwards = []Forward{{Guest: 443, Host: 8443}}
+	y, err := s.LimaYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := parse(t, y)
+	mounts := m["mounts"].([]any)
+	if len(mounts) != 2 || mounts[0].(map[string]any)["writable"] != true || mounts[1].(map[string]any)["writable"] != false {
+		t.Errorf("mounts = %v", mounts)
+	}
+	pf := m["portForwards"].([]any)
+	last := pf[len(pf)-1].(map[string]any)
+	if last["ignore"] != true {
+		t.Error("the last port forward rule must ignore every other port")
+	}
+	first := pf[0].(map[string]any)
+	if first["hostIP"] != "127.0.0.1" || first["hostPort"] != 8443 {
+		t.Errorf("declared forward = %v", first)
+	}
+}
+
+func TestSpecValidation(t *testing.T) {
+	s := baseSpec()
+	s.Forwards = []Forward{{Guest: 443, Host: 443}}
+	if s.Validate() == nil {
+		t.Error("privileged host ports must be rejected")
+	}
+	s = baseSpec()
+	s.HostGateway = "not-an-ip"
+	if s.Validate() == nil {
+		t.Error("bad gateway accepted")
+	}
+}
+
+func TestCheckMountRefusesDangerousPaths(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ASB_HOME", filepath.Join(root, "state", "asb"))
+	os.MkdirAll(filepath.Join(root, "state", "asb"), 0o700)
+	proj := filepath.Join(root, "proj")
+	os.MkdirAll(proj, 0o755)
+	if _, err := CheckMount(proj); err != nil {
+		t.Errorf("a project directory must be allowed: %v", err)
+	}
+	for name, p := range map[string]string{
+		"relative path":           "proj",
+		"root":                    "/",
+		"parent of the state dir": root,
+		"the state dir itself":    filepath.Join(root, "state", "asb"),
+		"not a directory":         filepath.Join(root, "nope"),
+	} {
+		if _, err := CheckMount(p); err == nil {
+			t.Errorf("%s: %q should be refused", name, p)
+		}
+	}
+	if h, err := os.UserHomeDir(); err == nil {
+		if _, err := CheckMount(h); err == nil {
+			t.Error("the home directory must be refused")
+		}
+	}
+}
+
+func TestParseAllowAndProfile(t *testing.T) {
+	a, err := ParseAllow(`^github\.com$:443,80`)
+	if err != nil || a.Host != `^github\.com$` || len(a.Ports) != 2 {
+		t.Fatalf("%+v %v", a, err)
+	}
+	if a, _ := ParseAllow(`^x\.test$`); len(a.Ports) != 0 {
+		t.Error("no ports means the proxy default")
+	}
+	if _, err := ParseAllow(`(`); err == nil {
+		t.Error("bad regex accepted")
+	}
+	s := baseSpec()
+	s.Allow = []string{`^extra\.test$`}
+	p, err := s.Profile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "dev" || p.Listen != "127.0.0.1:19120" || p.Transparent.DNSListen != "127.0.0.1:19123" || len(p.Allow) != len(BaseAllow)+1 {
+		t.Errorf("profile = %+v", p)
+	}
+}
+
+func TestSaveLoadAndOnlyManagedVMsAreVisible(t *testing.T) {
+	t.Setenv("ASB_HOME", t.TempDir())
+	s := baseSpec()
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load("dev")
+	if err != nil || got.Slot != 2 || got.Ports.TLS != 19121 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := Load("someone-elses-vm"); err == nil {
+		t.Error("a VM without state must not be loadable")
+	}
+	if _, err := Load("../../etc"); err == nil {
+		t.Error("path traversal in a name must be rejected")
+	}
+	used, _ := UsedSlots()
+	if !used[2] {
+		t.Error("slot 2 should be reported as used")
+	}
+	if err := Remove("dev"); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := List(); len(l) != 0 {
+		t.Error("removed VM still listed")
+	}
+}
+
+func TestVMTypeSelectsTheMountType(t *testing.T) {
+	s := baseSpec()
+	y, _ := s.LimaYAML()
+	m := parse(t, y)
+	if m["vmType"] != "vz" || m["mountType"] != "virtiofs" {
+		t.Errorf("default = %v / %v", m["vmType"], m["mountType"])
+	}
+	s.VMType = "qemu"
+	y, err := s.LimaYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = parse(t, y)
+	if m["vmType"] != "qemu" || m["mountType"] != "reverse-sshfs" {
+		t.Errorf("qemu = %v / %v", m["vmType"], m["mountType"])
+	}
+	s.VMType = "xen"
+	if s.Validate() == nil {
+		t.Error("an unknown VM type was accepted")
+	}
+}

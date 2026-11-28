@@ -1,0 +1,17 @@
+#!/bin/bash
+# asb: base packages and rootless-capable Docker (runs as root; root is exempt from the egress rules).
+set -eux -o pipefail
+# Runs once. Later boots have the egress rules in place before this step, and root name resolution would fail.
+[ -e /var/lib/asb-bootstrapped ] && exit 0
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq ca-certificates curl git bubblewrap uidmap dbus-user-session dnsutils netcat-openbsd >/dev/null
+if ! command -v docker >/dev/null 2>&1; then
+  curl -fsSL https://get.docker.com | sh
+fi
+# Docker runs rootless only; the system-wide daemon would be root-equivalent for its users.
+systemctl disable --now docker docker.socket >/dev/null 2>&1 || true
+# Let rootless Docker publish ports below 1024 (80/443) inside the VM; nothing is exposed on the host by this.
+echo 'net.ipv4.ip_unprivileged_port_start=0' > /etc/sysctl.d/99-asb.conf
+sysctl --system >/dev/null
+touch /var/lib/asb-bootstrapped

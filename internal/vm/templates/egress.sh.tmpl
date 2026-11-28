@@ -1,0 +1,29 @@
+#!/bin/sh
+# asb egress lockdown (generated). Fail closed: the default policy is DROP before any rule is touched.
+# Every user except root may only talk to the asb proxy on the host; ports 80, 443 and 53 are redirected to it.
+GW={{.HostGateway}}
+iptables -P OUTPUT DROP
+ip6tables -P OUTPUT DROP
+set -e
+iptables -t nat -F OUTPUT
+iptables -t nat -A OUTPUT -m owner --uid-owner 0 -j RETURN
+iptables -t nat -A OUTPUT -d 127.0.0.0/8 -j RETURN
+iptables -t nat -A OUTPUT -p tcp --dport 443 -j DNAT --to-destination $GW:{{.Ports.TLS}}
+iptables -t nat -A OUTPUT -p tcp --dport 80  -j DNAT --to-destination $GW:{{.Ports.HTTP}}
+iptables -t nat -A OUTPUT -p udp --dport 53  -j DNAT --to-destination $GW:{{.Ports.DNS}}
+iptables -t nat -A OUTPUT -p tcp --dport 53  -j DNAT --to-destination $GW:{{.Ports.DNS}}
+iptables -F OUTPUT
+iptables -A OUTPUT -o lo -j ACCEPT
+iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+for p in {{.Ports.Explicit}} {{.Ports.TLS}} {{.Ports.HTTP}} {{.Ports.Login}}; do
+  iptables -A OUTPUT -p tcp -d $GW --dport $p -j ACCEPT
+done
+iptables -A OUTPUT -p tcp -d $GW --dport {{.Ports.DNS}} -j ACCEPT
+iptables -A OUTPUT -p udp -d $GW --dport {{.Ports.DNS}} -j ACCEPT
+iptables -A OUTPUT -m owner --uid-owner 0 -j ACCEPT
+iptables -A OUTPUT -j REJECT
+ip6tables -F OUTPUT
+ip6tables -A OUTPUT -o lo -j ACCEPT
+ip6tables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+ip6tables -A OUTPUT -m owner --uid-owner 0 -j ACCEPT
+ip6tables -A OUTPUT -j REJECT

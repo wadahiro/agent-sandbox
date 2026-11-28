@@ -1,0 +1,380 @@
+// Package vm describes an asb sandbox VM and renders its Lima definition.
+package vm
+
+import (
+	"bytes"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"text/template"
+	"time"
+
+	"github.com/wadahiro/agent-sandbox/internal/home"
+	"github.com/wadahiro/agent-sandbox/internal/proxy"
+)
+
+//go:embed templates/*
+var tplFS embed.FS
+
+const (
+	// InstancePrefix is prepended to every Lima instance asb creates; asb refuses to touch any other instance.
+	InstancePrefix = "asb-"
+	// DefaultGateway is the address of the host as seen from a Lima VM with the default user-mode network.
+	// `asb doctor` verifies that host.lima.internal resolves to it.
+	DefaultGateway = "192.168.5.2"
+	// PortBase is the first port of the per-VM port ranges. It stays clear of the ports used by the spikes (18853, 18888-18891).
+	PortBase   = 19100
+	PortsPerVM = 10
+	MaxVMs     = 50
+)
+
+var nameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+
+// Ports is the set of host ports one VM uses. All of them listen on the host's loopback address.
+type Ports struct {
+	Explicit int `json:"explicit"` // explicit HTTP proxy (HTTP_PROXY style clients)
+	TLS      int `json:"tls"`      // transparent: TLS, routed by SNI
+	HTTP     int `json:"http"`     // transparent: plain HTTP, routed by Host
+	DNS      int `json:"dns"`      // transparent: allow-list-only DNS (UDP and TCP)
+	Login    int `json:"login"`    // reserved for the login window
+}
+
+func PortsFor(slot int) Ports {
+	b := PortBase + slot*PortsPerVM
+	return Ports{Explicit: b, TLS: b + 1, HTTP: b + 2, DNS: b + 3, Login: b + 4}
+}
+
+func (p Ports) All() []int { return []int{p.Explicit, p.TLS, p.HTTP, p.DNS, p.Login} }
+
+type Mount struct {
+	Path     string `json:"path"`
+	Writable bool   `json:"writable"`
+}
+
+type Forward struct {
+	Guest int `json:"guest"`
+	Host  int `json:"host"`
+}
+
+// Spec is the persisted description of one VM (state.json).
+type Spec struct {
+	Name        string    `json:"name"`
+	Slot        int       `json:"slot"`
+	VMType      string    `json:"vm_type"` // "vz" (default) or "qemu"
+	CPUs        int       `json:"cpus"`
+	MemoryGiB   int       `json:"memory_gib"`
+	DiskGiB     int       `json:"disk_gib"`
+	HostGateway string    `json:"host_gateway"`
+	Ports       Ports     `json:"ports"`
+	Mounts      []Mount   `json:"mounts"`
+	Forwards    []Forward `json:"forwards"`
+	Allow       []string  `json:"allow"` // extra allow-list entries (host regex, optional ":port,port")
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+func (s Spec) Instance() string { return InstancePrefix + s.Name }
+
+// EffectiveVMType is vz unless qemu was requested (older macOS, or Intel Macs where vz is unavailable).
+func (s Spec) EffectiveVMType() string {
+	if s.VMType == "qemu" {
+		return "qemu"
+	}
+	return "vz"
+}
+
+// MountType is the file sharing mechanism that fits the VM type.
+func (s Spec) MountType() string {
+	if s.EffectiveVMType() == "qemu" {
+		return "reverse-sshfs"
+	}
+	return "virtiofs"
+}
+
+func ValidateName(n string) error {
+	if !nameRE.MatchString(n) {
+		return fmt.Errorf("invalid VM name %q: use lowercase letters, digits and '-', starting with a letter (max 31 characters)", n)
+	}
+	return nil
+}
+
+// CheckMount rejects mounts that would expose asb's own state (CA key, real credentials) or the whole host.
+func CheckMount(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("mount path must be absolute: %s", path)
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("mount path: %w", err)
+	}
+	if st, err := os.Stat(real); err != nil || !st.IsDir() {
+		return "", fmt.Errorf("mount path is not a directory: %s", path)
+	}
+	if real == "/" {
+		return "", fmt.Errorf("refusing to mount /")
+	}
+	root := home.Root()
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		root = r
+	}
+	if rel, err := filepath.Rel(real, root); err == nil && !strings.HasPrefix(rel, "..") {
+		return "", fmt.Errorf("refusing to mount %s: it contains asb's state directory (%s), which holds the CA key and credentials", path, root)
+	}
+	if h, err := os.UserHomeDir(); err == nil {
+		if hr, err := filepath.EvalSymlinks(h); err == nil && hr == real {
+			return "", fmt.Errorf("refusing to mount the whole home directory; mount the project directory instead")
+		}
+	}
+	return real, nil
+}
+
+func (s Spec) Validate() error {
+	if err := ValidateName(s.Name); err != nil {
+		return err
+	}
+	if s.VMType != "" && s.VMType != "vz" && s.VMType != "qemu" {
+		return fmt.Errorf("vm type must be vz or qemu, got %q", s.VMType)
+	}
+	if s.CPUs < 1 || s.MemoryGiB < 1 || s.DiskGiB < 5 {
+		return fmt.Errorf("resources too small (cpus>=1, memory>=1GiB, disk>=5GiB)")
+	}
+	if s.Slot < 0 || s.Slot >= MaxVMs {
+		return fmt.Errorf("slot out of range: %d", s.Slot)
+	}
+	if net.ParseIP(s.HostGateway) == nil {
+		return fmt.Errorf("invalid host gateway %q", s.HostGateway)
+	}
+	for _, f := range s.Forwards {
+		if f.Guest < 1 || f.Guest > 65535 || f.Host < 1024 || f.Host > 65535 {
+			return fmt.Errorf("forward %d:%d: host port must be >= 1024 (privileged host ports cannot be bound without root)", f.Guest, f.Host)
+		}
+	}
+	return nil
+}
+
+// AllocateSlot returns the lowest slot that no existing VM uses and whose ports are free on the host.
+func AllocateSlot(used map[int]bool) (int, error) {
+	for slot := 0; slot < MaxVMs; slot++ {
+		if used[slot] {
+			continue
+		}
+		free := true
+		for _, p := range PortsFor(slot).All() {
+			if !portFree(p) {
+				free = false
+				break
+			}
+		}
+		if free {
+			return slot, nil
+		}
+	}
+	return 0, fmt.Errorf("no free port range left (%d VMs max)", MaxVMs)
+}
+
+func portFree(p int) bool {
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+	if err != nil {
+		return false
+	}
+	l.Close()
+	u, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", p))
+	if err != nil {
+		return false
+	}
+	u.Close()
+	return true
+}
+
+func render(name string, data any) (string, error) {
+	t, err := template.New(name).Funcs(template.FuncMap{"indent": indent}).ParseFS(tplFS, "templates/"+name)
+	if err != nil {
+		return "", err
+	}
+	var b bytes.Buffer
+	if err := t.ExecuteTemplate(&b, name, data); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+func indent(n int, s string) string {
+	pad := strings.Repeat(" ", n)
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	for i, l := range lines {
+		if l != "" {
+			lines[i] = pad + l
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func asset(name string) (string, error) {
+	b, err := tplFS.ReadFile("templates/" + name)
+	return string(b), err
+}
+
+// LimaYAML renders the complete Lima definition of the VM.
+func (s Spec) LimaYAML() ([]byte, error) {
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	egress, err := render("egress.sh.tmpl", s)
+	if err != nil {
+		return nil, err
+	}
+	lockdown, err := render("lockdown.sh.tmpl", struct{ EgressScript string }{strings.TrimRight(egress, "\n")})
+	if err != nil {
+		return nil, err
+	}
+	bootstrap, err := asset("bootstrap.sh")
+	if err != nil {
+		return nil, err
+	}
+	apply, err := asset("apply.sh")
+	if err != nil {
+		return nil, err
+	}
+	userdocker, err := asset("userdocker.sh")
+	if err != nil {
+		return nil, err
+	}
+	out, err := render("lima.yaml.tmpl", struct {
+		Spec
+		Lockdown, Bootstrap, Apply, UserDocker string
+		VMTypeName, MountTypeName              string
+	}{s, lockdown, bootstrap, apply, userdocker, s.EffectiveVMType(), s.MountType()})
+	return []byte(out), err
+}
+
+// DoctorScript renders the in-VM checks.
+func (s Spec) DoctorScript() (string, error) { return render("doctor.sh.tmpl", s) }
+
+// ProbeScript returns the boot-window probe.
+func ProbeScript() (string, error) { return asset("probe.sh") }
+
+// BaseAllow is the allow list every VM starts with (Docker Hub, needed for pulls).
+var BaseAllow = []proxy.AllowConfig{
+	{Host: `^registry-1\.docker\.io$`, Ports: []int{443}},
+	{Host: `^auth\.docker\.io$`, Ports: []int{443}},
+	{Host: `^production\.cloudflare\.docker\.com$`, Ports: []int{443}},
+	{Host: `^production\.cloudfront\.docker\.com$`, Ports: []int{443}},
+}
+
+// ParseAllow parses "host-regex" or "host-regex:443,80" into an allow entry.
+func ParseAllow(s string) (proxy.AllowConfig, error) {
+	host, ports := s, ""
+	if i := strings.LastIndex(s, ":"); i > 0 && regexp.MustCompile(`^[0-9,]+$`).MatchString(s[i+1:]) {
+		host, ports = s[:i], s[i+1:]
+	}
+	if _, err := regexp.Compile(host); err != nil {
+		return proxy.AllowConfig{}, fmt.Errorf("allow %q: %w", s, err)
+	}
+	a := proxy.AllowConfig{Host: host}
+	for _, p := range strings.Split(ports, ",") {
+		if p == "" {
+			continue
+		}
+		var n int
+		if _, err := fmt.Sscanf(p, "%d", &n); err != nil || n < 1 || n > 65535 {
+			return proxy.AllowConfig{}, fmt.Errorf("allow %q: bad port %q", s, p)
+		}
+		a.Ports = append(a.Ports, n)
+	}
+	return a, nil
+}
+
+// Profile returns the proxy profile of the VM: its listeners and its allow list.
+func (s Spec) Profile() (proxy.ProfileConfig, error) {
+	allow := append([]proxy.AllowConfig(nil), BaseAllow...)
+	for _, a := range s.Allow {
+		pa, err := ParseAllow(a)
+		if err != nil {
+			return proxy.ProfileConfig{}, err
+		}
+		allow = append(allow, pa)
+	}
+	addr := func(p int) string { return fmt.Sprintf("127.0.0.1:%d", p) }
+	return proxy.ProfileConfig{
+		Name:   s.Name,
+		Listen: addr(s.Ports.Explicit),
+		Transparent: &proxy.TransparentConfig{
+			TLSListen: addr(s.Ports.TLS), HTTPListen: addr(s.Ports.HTTP), DNSListen: addr(s.Ports.DNS),
+		},
+		Allow: allow,
+	}, nil
+}
+
+// ---- persistence ----
+
+func (s Spec) Save() error {
+	if err := os.MkdirAll(home.VMDir(s.Name), 0o700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(home.StateFile(s.Name), b, 0o600)
+}
+
+// Load reads the state of a VM that asb created. A name without a state file is not an asb VM.
+func Load(name string) (Spec, error) {
+	if err := ValidateName(name); err != nil {
+		return Spec{}, err
+	}
+	b, err := os.ReadFile(home.StateFile(name))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return Spec{}, fmt.Errorf("no asb VM named %q (asb only manages the VMs it created)", name)
+		}
+		return Spec{}, err
+	}
+	var s Spec
+	if err := json.Unmarshal(b, &s); err != nil {
+		return Spec{}, err
+	}
+	return s, nil
+}
+
+// List returns every VM asb created, sorted by name.
+func List() ([]Spec, error) {
+	entries, err := os.ReadDir(home.VMsDir())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []Spec
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if s, err := Load(e.Name()); err == nil {
+			out = append(out, s)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func UsedSlots() (map[int]bool, error) {
+	l, err := List()
+	if err != nil {
+		return nil, err
+	}
+	m := map[int]bool{}
+	for _, s := range l {
+		m[s.Slot] = true
+	}
+	return m, nil
+}
+
+// Remove deletes the persisted state of a VM.
+func Remove(name string) error { return os.RemoveAll(home.VMDir(name)) }

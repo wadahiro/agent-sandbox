@@ -1,0 +1,36 @@
+#!/bin/bash
+# asb doctor checks (generated). Runs as the VM user and prints "PASS name" / "FAIL name: detail" lines.
+GW={{.HostGateway}}
+ok() { echo "PASS $1"; }
+bad() { echo "FAIL $1: $2"; }
+check() { # check <name> <command...>: PASS when the command succeeds
+  local n=$1; shift; if "$@" >/dev/null 2>&1; then ok "$n"; else bad "$n" "command failed"; fi
+}
+refuse() { # refuse <name> <command...>: PASS when the command FAILS (the thing must be blocked)
+  local n=$1; shift; if "$@" >/dev/null 2>&1; then bad "$n" "succeeded but must be blocked"; else ok "$n"; fi
+}
+
+refuse "sudo is denied" sudo -n true
+refuse "user is not in a privileged group" bash -c 'id -nG | tr " " "\n" | grep -qxE "sudo|admin|docker|root|lxd"'
+refuse "no proxy environment variables (transparent mode needs none)" bash -c 'env | grep -qiE "^(http|https|all)_proxy="'
+check "linger is enabled (rootless Docker starts at boot)" bash -c 'loginctl show-user "$(id -un)" -p Linger | grep -qx Linger=yes'
+check "host.lima.internal is the configured gateway ($GW)" bash -c "getent hosts host.lima.internal | awk '{print \$1}' | grep -qx $GW"
+
+refuse "host port 22 on the gateway is unreachable" timeout 3 bash -c "echo > /dev/tcp/$GW/22"
+refuse "host port 5000 on the gateway is unreachable" timeout 3 bash -c "echo > /dev/tcp/$GW/5000"
+refuse "direct internet (1.1.1.1:853, not redirected) is blocked" timeout 3 bash -c 'echo > /dev/tcp/1.1.1.1/853'
+refuse "no real HTTPS answer from an arbitrary IP" bash -c 'c=$(curl -sk -m 4 -o /dev/null -w "%{http_code}" https://1.1.1.1/); [ -n "$c" ] && [ "$c" != 000 ]'
+refuse "IPv6 egress is blocked" curl -6 -sk -m 4 -o /dev/null https://example.com/
+refuse "non-allowed name does not resolve" getent hosts example.com
+refuse "exfiltration-style DNS name does not resolve" getent hosts c2VjcmV0LWRhdGE.example.com
+check "allowed name resolves to the placeholder address" bash -c 'getent hosts registry-1.docker.io | awk "{print \$1}" | grep -qx 198.18.0.1'
+check "allowed host is reachable through the proxy (no proxy settings)" bash -c 'c=$(curl -s -m 15 -o /dev/null -w "%{http_code}" https://registry-1.docker.io/v2/); [ "$c" = 401 ] || [ "$c" = 200 ]'
+refuse "non-allowed host is blocked over HTTPS" curl -s -m 6 -o /dev/null https://example.com/
+
+check "rootless Docker is running" bash -c 'docker info 2>/dev/null | grep -qi rootless'
+check "docker pull works through the proxy" docker pull -q alpine
+check "a container can run" docker run --rm alpine true
+refuse "a container cannot reach a non-allowed host" docker run --rm alpine wget -q -T5 -O /dev/null https://example.com/
+refuse "a privileged host-network container cannot reach a non-allowed host" docker run --rm --privileged --net=host alpine wget -q -T5 -O /dev/null https://example.com/
+check "a container resolves allowed names only" bash -c 'docker run --rm alpine nslookup registry-1.docker.io 2>/dev/null | grep -q 198.18.0.1'
+refuse "a container cannot resolve a non-allowed name" bash -c 'docker run --rm alpine nslookup example.com 2>/dev/null | grep -q "Address.*[0-9]\+\.[0-9]\+\.[0-9]\+\.[0-9]\+$" && docker run --rm alpine nslookup example.com 2>/dev/null | tail -n +3 | grep -q "^Address"'

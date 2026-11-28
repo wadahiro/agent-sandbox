@@ -1,0 +1,43 @@
+#!/bin/bash
+# asb: lock the VM down before anything else runs. Idempotent; runs on every boot.
+set -eu
+export DEBIAN_FRONTEND=noninteractive
+
+# 1) sudo: a persistent deny rule. sudoers is "last match wins" and files are read in lexical order, so this
+#    overrides the NOPASSWD rule that cloud-init recreates in 90-cloud-init-users on every boot.
+# Every user except root: Lima itself runs the user-mode provision scripts as root through `sudo -u <user>`.
+printf 'ALL, !root ALL=(ALL:ALL) !ALL\n' > /etc/sudoers.d/99-asb-deny
+chmod 0440 /etc/sudoers.d/99-asb-deny
+visudo -cf /etc/sudoers.d/99-asb-deny >/dev/null
+rm -f /etc/sudoers.d/90-cloud-init-users
+
+# 2) egress: the rules are applied by a unit that runs before networking and before any user session starts.
+#    It is only ENABLED here. On the first boot the rules are applied after the bootstrap step (root name resolution
+#    goes through systemd-resolved, which is subject to the allow-list DNS, so installing packages needs the VM open).
+#    From the second boot on, the unit applies them at boot, before any user process exists.
+if ! command -v iptables >/dev/null 2>&1; then
+  apt-get update -qq
+  apt-get install -y -qq iptables >/dev/null
+fi
+cat > /usr/local/sbin/asb-egress <<'ASB_EGRESS_EOF'
+{{.EgressScript}}
+ASB_EGRESS_EOF
+chmod 0755 /usr/local/sbin/asb-egress
+cat > /etc/systemd/system/asb-egress.service <<'ASB_UNIT_EOF'
+[Unit]
+Description=asb egress lockdown (fail closed)
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target systemd-user-sessions.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/asb-egress
+
+[Install]
+WantedBy=multi-user.target
+ASB_UNIT_EOF
+systemctl daemon-reload
+systemctl enable asb-egress.service >/dev/null 2>&1
