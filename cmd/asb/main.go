@@ -1,52 +1,56 @@
-// asb is the agent-sandbox command. For now it has only the proxy subcommand (prototype).
+// asb creates and manages sandbox VMs for coding agents and runs the egress proxy they are confined to.
 package main
 
 import (
-	"flag"
 	"fmt"
-	"log/slog"
 	"os"
-	"os/signal"
-	"syscall"
-
-	"github.com/wadahiro/agent-sandbox/internal/proxy"
 )
 
+const usage = `usage: asb <command> [arguments]
+
+commands:
+  up NAME [flags]       create (or start) a sandbox VM and make the proxy serve it
+  down NAME             stop the VM (state and disk are kept)
+  destroy NAME [-y]     delete the VM and its state
+  shell NAME [cmd...]   open a shell (or run a command) in the VM
+  ls                    list the VMs asb manages
+  doctor NAME [-boot]   verify the isolation of a running VM (-boot: also probe the boot window, ~4 min)
+  proxy                 run the egress proxy in the foreground (normally started by "up")
+
+run "asb <command> -h" for the flags of a command.
+`
+
 func main() {
-	if len(os.Args) < 2 || os.Args[1] != "proxy" {
-		fmt.Fprintln(os.Stderr, "usage: asb proxy -config <file>")
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	fs := flag.NewFlagSet("proxy", flag.ExitOnError)
-	cfgPath := fs.String("config", "", "config file (JSON)")
-	debug := fs.Bool("debug", false, "debug log (tokens are never printed)")
-	fs.Parse(os.Args[2:])
-	if *cfgPath == "" {
-		fs.Usage()
+	var err error
+	args := os.Args[2:]
+	switch os.Args[1] {
+	case "up":
+		err = cmdUp(args)
+	case "down":
+		err = cmdDown(args)
+	case "destroy":
+		err = cmdDestroy(args)
+	case "shell":
+		err = cmdShell(args)
+	case "ls":
+		err = cmdLs(args)
+	case "doctor":
+		err = cmdDoctor(args)
+	case "proxy":
+		err = cmdProxy(args)
+	case "-h", "--help", "help":
+		fmt.Print(usage)
+		return
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", os.Args[1], usage)
 		os.Exit(2)
 	}
-	cfg, err := proxy.LoadConfig(*cfgPath)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "config:", err)
+		fmt.Fprintln(os.Stderr, "asb:", err)
 		os.Exit(1)
 	}
-	lvl := slog.LevelInfo
-	if *debug {
-		lvl = slog.LevelDebug
-	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
-	s := proxy.New(cfg, log)
-	addrs, err := s.Start()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "start:", err)
-		os.Exit(1)
-	}
-	for name, a := range addrs {
-		log.Info("listening", "profile", name, "addr", a)
-	}
-	log.Info("ca", "pem", cfg.CA.Dir+"/ca.pem")
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	<-sig
-	s.Close()
 }
