@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,9 +133,9 @@ func TestLimaYAMLMountsAndForwards(t *testing.T) {
 
 func TestSpecValidation(t *testing.T) {
 	s := baseSpec()
-	s.Forwards = []Forward{{Guest: 443, Host: 443}}
+	s.Forwards = []Forward{{Guest: 443, Host: 0}}
 	if s.Validate() == nil {
-		t.Error("privileged host ports must be rejected")
+		t.Error("host port 0 must be rejected")
 	}
 	s = baseSpec()
 	s.HostGateway = "not-an-ip"
@@ -239,5 +240,67 @@ func TestVMTypeSelectsTheMountType(t *testing.T) {
 	s.VMType = "xen"
 	if s.Validate() == nil {
 		t.Error("an unknown VM type was accepted")
+	}
+}
+
+func TestPrivilegedHostPortsUseTheWildcardAddress(t *testing.T) {
+	s := baseSpec()
+	s.Forwards = []Forward{{Guest: 443, Host: 443}, {Guest: 80, Host: 80}, {Guest: 3000, Host: 8080}}
+	if err := s.Validate(); err != nil {
+		t.Fatalf("privileged host ports must be allowed: %v", err)
+	}
+	y, err := s.LimaYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf := parse(t, y)["portForwards"].([]any)
+	want := map[int]string{443: "0.0.0.0", 80: "0.0.0.0", 8080: "127.0.0.1"}
+	for _, e := range pf[:3] {
+		m := e.(map[string]any)
+		if got := want[m["hostPort"].(int)]; m["hostIP"] != got {
+			t.Errorf("host port %v listens on %v, want %v", m["hostPort"], m["hostIP"], got)
+		}
+	}
+	if !s.Forwards[0].ExposesLAN() || s.Forwards[2].ExposesLAN() {
+		t.Error("ExposesLAN must be true only for privileged host ports")
+	}
+}
+
+func TestCheckForwardsFree(t *testing.T) {
+	t.Setenv("ASB_HOME", t.TempDir())
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	busy := l.Addr().(*net.TCPAddr).Port
+
+	s := baseSpec()
+	s.Forwards = []Forward{{Guest: 443, Host: busy}}
+	if err := CheckForwardsFree(s); err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Errorf("a port in use on the host must be refused: %v", err)
+	}
+
+	// a port forwarded by another asb VM must be refused, naming that VM
+	other := baseSpec()
+	other.Name, other.Slot = "other", 3
+	other.Forwards = []Forward{{Guest: 443, Host: 28443}}
+	if err := other.Save(); err != nil {
+		t.Fatal(err)
+	}
+	s.Forwards = []Forward{{Guest: 443, Host: 28443}}
+	if err := CheckForwardsFree(s); err == nil || !strings.Contains(err.Error(), `"other"`) {
+		t.Errorf("a port owned by another VM must be refused: %v", err)
+	}
+	// a free port is fine, and a VM does not conflict with itself
+	s.Forwards = []Forward{{Guest: 443, Host: 28444}}
+	if err := CheckForwardsFree(s); err != nil {
+		t.Errorf("free port refused: %v", err)
+	}
+	other.Forwards = nil
+	s.Name = "other"
+	s.Forwards = []Forward{{Guest: 443, Host: 28443}}
+	if err := CheckForwardsFree(s); err != nil {
+		t.Errorf("a VM must not conflict with itself: %v", err)
 	}
 }

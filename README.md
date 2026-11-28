@@ -34,5 +34,5 @@ go build -o asb ./cmd/asb
 ## Known limits
 
 - A writable mount is trusted by the host: files the agent writes there (`.git/config`, git hooks, `mise.toml`, ...) may later be used by tools running on the host.
-- Only one VM at a time can own host ports 80/443 if you forward them; asb forwards nothing unless you pass `-forward guest:host` (host port >= 1024).
+- asb forwards nothing to the host unless you pass `-forward guest:host`. Host ports >= 1024 listen on 127.0.0.1 only. macOS lets an unprivileged process bind a port below 1024 only on the wildcard address, so `-forward 443:443` makes the VM's port reachable from your network as well (asb warns). A host port can be owned by one VM at a time; `asb up` refuses a port that another VM or process already uses.
 - Credential injection, the login flow and agent installation are not wired into the CLI yet (the proxy supports them; see `docs/DESIGN.md`).

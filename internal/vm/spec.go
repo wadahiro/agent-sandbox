@@ -62,6 +62,18 @@ type Forward struct {
 	Host  int `json:"host"`
 }
 
+// HostIP is the host address the forward listens on. macOS lets an unprivileged process bind a port below 1024
+// only on the wildcard address (binding 127.0.0.1:443 is refused), so such forwards listen on every interface.
+func (f Forward) HostIP() string {
+	if f.Host < 1024 {
+		return "0.0.0.0"
+	}
+	return "127.0.0.1"
+}
+
+// ExposesLAN reports whether the forward is reachable from other machines on the network.
+func (f Forward) ExposesLAN() bool { return f.HostIP() == "0.0.0.0" }
+
 // Spec is the persisted description of one VM (state.json).
 type Spec struct {
 	Name        string    `json:"name"`
@@ -150,8 +162,8 @@ func (s Spec) Validate() error {
 		return fmt.Errorf("invalid host gateway %q", s.HostGateway)
 	}
 	for _, f := range s.Forwards {
-		if f.Guest < 1 || f.Guest > 65535 || f.Host < 1024 || f.Host > 65535 {
-			return fmt.Errorf("forward %d:%d: host port must be >= 1024 (privileged host ports cannot be bound without root)", f.Guest, f.Host)
+		if f.Guest < 1 || f.Guest > 65535 || f.Host < 1 || f.Host > 65535 {
+			return fmt.Errorf("forward %d:%d: ports must be between 1 and 65535", f.Guest, f.Host)
 		}
 	}
 	return nil
@@ -378,3 +390,42 @@ func UsedSlots() (map[int]bool, error) {
 
 // Remove deletes the persisted state of a VM.
 func Remove(name string) error { return os.RemoveAll(home.VMDir(name)) }
+
+// CheckForwardsFree refuses forwards whose host port is already forwarded by another asb VM or is in use on the host.
+func CheckForwardsFree(s Spec) error {
+	others, err := List()
+	if err != nil {
+		return err
+	}
+	for _, f := range s.Forwards {
+		for _, o := range others {
+			if o.Name == s.Name {
+				continue
+			}
+			for _, of := range o.Forwards {
+				if of.Host == f.Host {
+					return fmt.Errorf("host port %d is already forwarded by the VM %q; only one VM can own a host port", f.Host, o.Name)
+				}
+			}
+		}
+		if !hostPortFree(f.Host) {
+			return fmt.Errorf("host port %d is already in use by another process", f.Host)
+		}
+	}
+	return nil
+}
+
+// hostPortFree reports whether nothing listens on the port. On macOS a wildcard bind succeeds even when another
+// process listens on 127.0.0.1 only (Go sets SO_REUSEADDR), so a bind check alone is not enough: also try to connect.
+func hostPortFree(port int) bool {
+	if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 300*time.Millisecond); err == nil {
+		c.Close()
+		return false
+	}
+	l, err := net.Listen("tcp", fmt.Sprintf(":%d", port)) // the wildcard bind is what Lima does for ports below 1024
+	if err != nil {
+		return false
+	}
+	l.Close()
+	return true
+}

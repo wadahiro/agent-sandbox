@@ -36,7 +36,7 @@ func cmdUp(args []string) error {
 	fs.Var(&rw, "mount", "host directory to mount read-write at the same path (repeatable; never the home directory)")
 	fs.Var(&ro, "mount-ro", "host directory to mount read-only (repeatable)")
 	fs.Var(&allow, "allow", `extra allowed host: regex or regex:port,port, e.g. '^github\.com$:443' (repeatable)`)
-	fs.Var(&fwd, "forward", "guest:host port to forward to 127.0.0.1 on the host (repeatable, host port >= 1024)")
+	fs.Var(&fwd, "forward", "guest:host port to forward to the host (repeatable). Host ports >= 1024 listen on 127.0.0.1; ports below 1024 (80, 443) listen on all interfaces")
 	name, rest, err := needName(fs, args)
 	if err != nil {
 		return err
@@ -82,6 +82,14 @@ func cmdUp(args []string) error {
 		}
 		if err := spec.Validate(); err != nil {
 			return err
+		}
+		if err := vm.CheckForwardsFree(spec); err != nil {
+			return err
+		}
+		for _, f := range spec.Forwards {
+			if f.ExposesLAN() {
+				fmt.Fprintf(os.Stderr, "asb: warning: host port %d is below 1024, so macOS only allows it on every interface: it will be reachable from your network, not just from this machine\n", f.Host)
+			}
 		}
 		y, err := spec.LimaYAML()
 		if err != nil {

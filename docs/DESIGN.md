@@ -52,6 +52,7 @@ The target machines are Apple Silicon and Intel Macs. It should also be usable b
   and before any user session; the default policy is DROP before any rule is touched, so a partial failure stays closed.
 - sudo is denied for every user except root through a persistent sudoers file that sorts after cloud-init's (Lima runs the user-mode provision as root through `sudo -u`).
 - Forwarded ports: none unless declared (`-forward guest:host`); a final rule ignores every other guest port. The Docker socket is not forwarded.
+  Host ports >= 1024 bind 127.0.0.1. Ports below 1024 (80/443) bind the wildcard address, because that is the only form macOS allows without root (verified: `127.0.0.1:443` is refused, `*:443` works, and the VM's listener is then reachable at `127.0.0.1:443`). Such a forward is reachable from the LAN, so `asb up` warns. Ownership of a host port is first come, first served and checked when the VM is created.
 - Mounts: none by default. `-mount` (read-write) and `-mount-ro` are refused when the path contains asb's state directory or is the home directory.
 - `asb doctor` runs the in-VM checks; `-boot` installs three boot-time probes (systemd user unit, cron `@reboot`, `restart: always` container), reboots and reports any leak.
 - Known limit: writable mounts are trusted by host tools (see README).
