@@ -12,6 +12,10 @@ commands:
   up NAME [flags]       create (or start) a sandbox VM and make the proxy serve it
   down NAME             stop the VM (state and disk are kept)
   destroy NAME [-y]     delete the VM and its state
+  install NAME [what]   install claude, codex, ast-grep and/or mise (fetched and verified on the host, then copied into the VM)
+  allow NAME [-preset P] [-remove] [REGEX[:ports]...]   show or change the VM's allow list (applied immediately)
+  login NAME AGENT      open a login window, log in inside the VM, move the real credentials to the host
+  run NAME AGENT [...]  run claude or codex in the VM with dummy credentials (the proxy injects the real ones)
   shell NAME [cmd...]   open a shell (or run a command) in the VM
   ls                    list the VMs asb manages
   doctor NAME [-boot]   verify the isolation of a running VM (-boot: also probe the boot window, ~4 min)
@@ -34,6 +38,14 @@ func main() {
 		err = cmdDown(args)
 	case "destroy":
 		err = cmdDestroy(args)
+	case "allow":
+		err = cmdAllow(args)
+	case "install":
+		err = cmdInstall(args)
+	case "login":
+		err = cmdLogin(args)
+	case "run":
+		err = cmdRun(args)
 	case "shell":
 		err = cmdShell(args)
 	case "ls":

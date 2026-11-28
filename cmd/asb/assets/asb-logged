@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# asb-logged: run a command, keep its full output in a log file and print only a short summary,
+# so long build/test output does not fill the agent's context.
+# usage: asb-logged [-n TAIL_LINES] [--] COMMAND [ARGS...]
+set -u
+tail_n=40
+if [ "${1:-}" = "-n" ]; then tail_n="$2"; shift 2; fi
+[ "${1:-}" = "--" ] && shift
+[ $# -gt 0 ] || { echo "usage: asb-logged [-n N] [--] COMMAND [ARGS...]" >&2; exit 2; }
+dir="${ASB_LOG_DIR:-$HOME/.asb/logs}"
+mkdir -p "$dir"
+log="$dir/$(date +%Y%m%d-%H%M%S)-$(basename "$1" | tr -c 'A-Za-z0-9._-' '_').log"
+start=$(date +%s)
+"$@" >"$log" 2>&1
+rc=$?
+secs=$(( $(date +%s) - start ))
+if [ $rc -eq 0 ]; then status=OK; else status="FAILED(exit $rc)"; fi
+echo "$status in ${secs}s, $(wc -l <"$log" | tr -d ' ') lines, full log: $log"
+if [ $rc -ne 0 ]; then echo "--- last $tail_n lines ---"; tail -n "$tail_n" "$log"; fi
+exit $rc

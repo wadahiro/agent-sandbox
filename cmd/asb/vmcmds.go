@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -35,6 +36,8 @@ func cmdUp(args []string) error {
 	var rw, ro, allow, fwd multiFlag
 	fs.Var(&rw, "mount", "host directory to mount read-write at the same path (repeatable; never the home directory)")
 	fs.Var(&ro, "mount-ro", "host directory to mount read-only (repeatable)")
+	var presets multiFlag
+	fs.Var(&presets, "allow-preset", "allow a toolchain's hosts: "+presetNames()+" (repeatable)")
 	fs.Var(&allow, "allow", `extra allowed host: regex or regex:port,port, e.g. '^github\.com$:443' (repeatable)`)
 	fs.Var(&fwd, "forward", "guest:host port to forward to the host (repeatable). Host ports >= 1024 listen on 127.0.0.1; ports below 1024 (80, 443) listen on all interfaces")
 	name, rest, err := needName(fs, args)
@@ -56,6 +59,13 @@ func cmdUp(args []string) error {
 		slot, err := vm.AllocateSlot(used)
 		if err != nil {
 			return err
+		}
+		for _, pr := range presets {
+			entries, ok := vm.AllowPresets[pr]
+			if !ok {
+				return fmt.Errorf("unknown allow preset %q (known: %s)", pr, presetNames())
+			}
+			allow = append(allow, entries...)
 		}
 		spec = vm.Spec{Name: name, Slot: slot, VMType: *vmType, CPUs: *cpus, MemoryGiB: *mem, DiskGiB: *disk,
 			HostGateway: vm.DefaultGateway, Ports: vm.PortsFor(slot), Allow: allow, CreatedAt: time.Now()}
@@ -102,21 +112,16 @@ func cmdUp(args []string) error {
 			return err
 		}
 	} else if len(rw)+len(ro)+len(allow)+len(fwd) > 0 {
-		fmt.Fprintln(os.Stderr, "asb: the VM already exists; mounts, allow list and forwards are fixed at creation (destroy and re-create to change them)")
+		fmt.Fprintln(os.Stderr, "asb: the VM already exists; mounts and forwards are fixed at creation (destroy and re-create to change them); use the allow command for the allow list")
 	}
 
-	pc, err := spec.Profile()
-	if err != nil {
-		return err
+	if !isNew {
+		if err := healStaleLoginWindow(&spec); err != nil {
+			return err
+		}
 	}
-	if err := writeProfile(name, pc); err != nil {
-		return err
-	}
-	if err := ensureProxy(); err != nil {
+	if err := applyProfile(spec); err != nil {
 		return fmt.Errorf("proxy: %w", err)
-	}
-	if err := waitListening(spec.Ports.Explicit, 10*time.Second); err != nil {
-		return err
 	}
 
 	st, err := lima.Status(spec.Instance())
@@ -244,4 +249,84 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+func presetNames() string {
+	var n []string
+	for k := range vm.AllowPresets {
+		n = append(n, k)
+	}
+	sort.Strings(n)
+	return strings.Join(n, ", ")
+}
+
+// cmdAllow changes a VM's allow list after creation. The proxy picks the new profile up with a reload; the VM and the
+// connections of other VMs are not touched.
+func cmdAllow(args []string) error {
+	fs := flag.NewFlagSet("allow", flag.ExitOnError)
+	var presets multiFlag
+	fs.Var(&presets, "preset", "toolchain preset to add (or remove): "+presetNames()+" (repeatable)")
+	remove := fs.Bool("remove", false, "remove the given entries and presets instead of adding them")
+	name, rest, err := needName(fs, args)
+	if err != nil {
+		return err
+	}
+	fs.Parse(rest)
+	spec, err := vm.Load(name)
+	if err != nil {
+		return fmt.Errorf("no VM named %q", name)
+	}
+	entries := append([]string{}, fs.Args()...)
+	for _, pr := range presets {
+		e, ok := vm.AllowPresets[pr]
+		if !ok {
+			return fmt.Errorf("unknown allow preset %q (known: %s)", pr, presetNames())
+		}
+		entries = append(entries, e...)
+	}
+	if len(entries) == 0 {
+		fmt.Println("built in: Docker Hub (registry-1, auth, production.cloudflare, production.cloudfront)")
+		for _, a := range spec.Allow {
+			fmt.Println(a)
+		}
+		return nil
+	}
+	for _, e := range entries {
+		if _, err := vm.ParseAllow(e); err != nil {
+			return err
+		}
+	}
+	have := map[string]bool{}
+	for _, a := range spec.Allow {
+		have[a] = true
+	}
+	var out []string
+	if *remove {
+		drop := map[string]bool{}
+		for _, e := range entries {
+			drop[e] = true
+		}
+		for _, a := range spec.Allow {
+			if !drop[a] {
+				out = append(out, a)
+			}
+		}
+	} else {
+		out = append(out, spec.Allow...)
+		for _, e := range entries {
+			if !have[e] {
+				have[e] = true
+				out = append(out, e)
+			}
+		}
+	}
+	spec.Allow = out
+	if err := spec.Save(); err != nil {
+		return err
+	}
+	if err := applyProfile(spec); err != nil {
+		return err
+	}
+	fmt.Printf("allow list of %s now has %d extra entries (applied)\n", name, len(out))
+	return nil
 }

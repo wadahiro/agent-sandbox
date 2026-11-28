@@ -38,6 +38,12 @@ func cmdDoctor(args []string) error {
 	}
 	out, _ := lima.Exec(spec.Instance(), script)
 	fails := 0
+	if spec.LoginWindow != "" {
+		fmt.Printf("FAIL no login window is open: the %s login window is still open (the proxy is in its permissive login profile); run: asb login/run/up to close it\n", spec.LoginWindow)
+		fails++
+	} else {
+		fmt.Println("PASS no login window is open")
+	}
 	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
 		switch {
 		case strings.HasPrefix(l, "PASS "), strings.HasPrefix(l, "FAIL "):
