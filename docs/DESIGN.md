@@ -1,0 +1,50 @@
+# Design Notes (Decisions So Far)
+
+Status: the spike and a prototype of the Go proxy are done. The `asb` main CLI is not implemented yet. The evidence is in `spike/FINDINGS.md`.
+
+## Goal
+Run coding agents (Claude Code and Codex, with either the vendor's SaaS or an alternative provider endpoint) in an isolated environment.
+Targets range from simple libraries to monorepos that run a whole environment with docker compose.
+The target machines are Apple Silicon and Intel Macs. It should also be usable by people who want to isolate worktrees with plain Docker on Linux / WSL2.
+
+## Structure (2 layers)
+- **core (worktree environment)**: Usable anywhere. It provides a compose project name per worktree, an FQDN variable (`WT_DOMAIN`),
+  and an edge router on the VM/host ports 80/443 (dispatches by SNI, does not terminate TLS).
+  Convention: `COMPOSE_PROJECT_NAME` / `WT_NAME` / `WT_DOMAIN` are passed through `.data/worktree.env`. The project parameterizes its FQDNs
+  and restricts Traefik's Docker provider with `constraints=Label(com.docker.compose.project,...)`. Traefik must be a newer version that supports Docker 29.
+- **sandbox (isolation)**: For Macs. One Lima (vz) sandbox VM per project. No sudo (the root provision removes the sudoers entry on every start),
+  rootless Docker, and minimal host mounts. Egress is enforced with iptables and allowed only to the host's `asb proxy`.
+  sbx (Docker Sandboxes) does not support Intel Macs and requires KVM on Linux, so we standardized on Lima.
+
+## Egress Proxy (`asb proxy`, a single Go binary)
+- **Transparent mode is the default** (some tools, such as Java/Maven, ignore HTTP_PROXY). It DNATs ports 80/443/53 of the non-root user.
+  It decides by SNI for TLS and by Host for HTTP, and connects upstream by name. DNS returns a dummy IP only for allowed hosts (closing the DNS exfiltration path).
+  An explicit proxy can be used alongside it.
+- Credentials are **not kept in the sandbox VM**. The sandbox VM holds a dummy token, and the real one stays on the host. Only the LLM API hosts (api.anthropic.com, chatgpt.com) are decrypted for credential injection.
+  All other hosts are handled by an SNI/hostname allow list only (TLS passes through untouched), so Dockerfiles and containers see no certificate problems.
+  The CA is trusted only by the agent's process.
+- Claude Code's OAuth token is refreshed by the host before it expires, and the result is written back (the rotated token is fully written before use; on failure, back off).
+- Upstream proxy (for corporate use): http/https/socks5, authentication (auth_file), per-host routing (chain), no_proxy, direct, and additional root CAs. NTLM/Kerberos are not supported (put cntlm/px upstream).
+- Safeguards: listen on loopback only, fixed destination for the real token, path normalization, constant-time comparison of the dummy token,
+  and rejection of allowed hosts that resolve to local/private IPs. The sandbox VM is identified by the listening port (profile).
+
+## Agent Installation
+- Distribution sources are not put in the runtime allow list. Agents are installed **at install time** (by the root provision, or fetched and verified on the host and then copied to the sandbox VM).
+- Claude Code uses the official native installer. Codex uses the official full package (the standalone binary alone does not run interactive mode).
+  Fetch on the host, verify the checksum and the archive contents, then copy to the sandbox VM. The artifacts differ between arm64 and x86_64.
+
+## Provider modes
+- Two provider configurations are supported: the vendor's SaaS (OAuth login) and an alternative provider endpoint that uses a static key. Switch on the client side by separating config directories (`claude-saas` / `claude-alt`; for Codex, `CODEX_HOME`). The host's profile holds the rules for both.
+- For the alternative endpoint the key inside the VM is a dummy and the host injects the real one.
+- Sharing settings: the project's `.claude/settings.json` is common to both modes. For user settings, `asb up` generates "a common base + per-mode differences".
+  `CLAUDE.md` / `skills/` / `commands/` / `agents/` are shared (symbolic links).
+- **Conversation history is separate per mode by default.** Sharing can be chosen in the settings. Resuming across providers (for example because of thinking block signatures)
+  will be verified, and the default will change to shared if there are no problems.
+  To hand work over across modes, write a summary to `.claude/handoff.md` and have the new conversation read it.
+
+## Open / Unverified
+- Natural expiry, Codex refresh (about 10 days), and how a refresh failure appears (on a 503, the client silently retries).
+- Login mode (`asb login`: open a time window, move the credentials to the host, and replace the sandbox VM's copy with a dummy token), and storing the host's credentials in the keychain.
+- Extra ports in transparent mode (for hosts that listen on ports other than 80/443), verification on a real Intel Mac, and behavior on WSL2/Linux.
+- The location and effect of managed settings (`managed-settings.json`), the cache overlay, `refs` (read-only reference mounts), and multi-repository projects.
+- Naming (repository `agent-sandbox`, command `asb`. Check for overlap with company names before release).

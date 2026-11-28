@@ -1,0 +1,6 @@
+^registry-1\.docker\.io$
+^auth\.docker\.io$
+^production\.cloudflare\.docker\.com$
+^dl-cdn\.alpinelinux\.org$
+^github\.com$
+^production\.cloudfront\.docker\.com$

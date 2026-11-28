@@ -1,0 +1,30 @@
+# Test fixture: a minimal setup imitating an existing project's compose file.
+# The only parameterized point is WT_DOMAIN. It also reproduces Traefik publishing 80/443 on the host.
+services:
+  traefik:
+    image: traefik:v3
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.constraints=Label(`com.docker.compose.project`,`${COMPOSE_PROJECT_NAME:-fixture}`)
+      - --providers.file.filename=/etc/traefik/tls.yaml
+      - --entrypoints.websecure.address=:443
+      - --log.level=INFO
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock:ro
+      - ./certs/tls.yaml:/etc/traefik/tls.yaml:ro
+      - ./certs:/certs:ro
+    networks:
+      default:
+        aliases:
+          - app.${WT_DOMAIN:-example.localhost}
+  whoami:
+    image: traefik/whoami
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.app.rule=Host(`app.${WT_DOMAIN:-example.localhost}`)
+      - traefik.http.routers.app.entrypoints=websecure
+      - traefik.http.routers.app.tls=true

@@ -1,0 +1,3 @@
+# Spike runtime artifacts (logs, PIDs, config containing absolute paths, certificates)
+.data/
+__pycache__/
