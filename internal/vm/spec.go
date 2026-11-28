@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wadahiro/agent-sandbox/internal/home"
+	"github.com/wadahiro/agent-sandbox/internal/keeper"
 	"github.com/wadahiro/agent-sandbox/internal/proxy"
 )
 
@@ -87,7 +88,18 @@ type Spec struct {
 	Mounts      []Mount   `json:"mounts"`
 	Forwards    []Forward `json:"forwards"`
 	Allow       []string  `json:"allow"` // extra allow-list entries (host regex, optional ":port,port")
-	CreatedAt   time.Time `json:"created_at"`
+	// Agents records what was installed and logged in. LoginWindow names the agent whose login window is open
+	// (the proxy profile is then the permissive login profile); anything non-empty and found later is stale.
+	Agents      map[string]AgentState `json:"agents,omitempty"`
+	LoginWindow string                `json:"login_window,omitempty"`
+	CreatedAt   time.Time             `json:"created_at"`
+}
+
+// AgentState is what asb knows about one agent in a VM.
+type AgentState struct {
+	Version   string `json:"version"`
+	Installed bool   `json:"installed"`
+	LoggedIn  bool   `json:"logged_in"`
 }
 
 func (s Spec) Instance() string { return InstancePrefix + s.Name }
@@ -278,6 +290,26 @@ var BaseAllow = []proxy.AllowConfig{
 	{Host: `^production\.cloudfront\.docker\.com$`, Ports: []int{443}},
 }
 
+// AllowPresets are named groups of allow-list entries for common toolchains. They are expanded into the VM's own
+// allow list when it is created. SNI-only filtering cannot tell a harmless download from a request that carries data,
+// so a preset widens what a compromised agent could reach: pick only what the project needs.
+var AllowPresets = map[string][]string{
+	// mise: its own hosts plus the download sites of the major tools it installs (aqua registry and GitHub releases,
+	// Node, Go, Java vendors, Maven/Gradle, Ruby, Rust, Deno, Terraform). Python and Bun come from GitHub releases.
+	"mise": {
+		`^(api\.)?github\.com$`, `^(objects|release-assets|github-releases|raw)\.githubusercontent\.com$`,
+		`^mise(-versions)?\.jdx\.dev$`,
+		`^nodejs\.org$`, `^go\.dev$`, `^dl\.google\.com$`,
+		`^api\.adoptium\.net$`, `^download\.java\.net$`, `^download\.oracle\.com$`, `^corretto\.aws$`, `^cdn\.azul\.com$`,
+		`^(archive|dlcdn|downloads)\.apache\.org$`, `^downloads\.gradle\.org$`, `^services\.gradle\.org$`,
+		`^cache\.ruby-lang\.org$`, `^static\.rust-lang\.org$`, `^dl\.deno\.land$`, `^releases\.hashicorp\.com$`,
+	},
+	"npm":   {`^registry\.npmjs\.org$`},
+	"maven": {`^repo1?\.maven\.org$`, `^repo\.maven\.apache\.org$`, `^plugins\.gradle\.org$`, `^services\.gradle\.org$`},
+	"pypi":  {`^pypi\.org$`, `^files\.pythonhosted\.org$`},
+	"go":    {`^proxy\.golang\.org$`, `^sum\.golang\.org$`},
+}
+
 // ParseAllow parses "host-regex" or "host-regex:443,80" into an allow entry.
 func ParseAllow(s string) (proxy.AllowConfig, error) {
 	host, ports := s, ""
@@ -301,8 +333,63 @@ func ParseAllow(s string) (proxy.AllowConfig, error) {
 	return a, nil
 }
 
-// Profile returns the proxy profile of the VM: its listeners and its allow list.
+// Paths the agents use on their API hosts (observed with the real clients; everything else is refused by the proxy).
+var (
+	claudePaths = []string{"/v1/messages", "/v1/mcp_servers", "/api/eval/*", "/api/oauth/organizations/*", "/api/organizations/*",
+		"/api/claude_code_penguin_mode", "/api/claude_cli/bootstrap", "/api/directory/server-urls", "/api/event_logging/*"}
+	codexPaths = []string{"/backend-api/wham/*", "/backend-api/codex/*", "/backend-api/ps/*"}
+)
+
+// loginHosts are the hosts an agent needs while its login window is open.
+var loginHosts = map[string][]string{
+	"claude": {`^claude\.ai$`, `^platform\.claude\.com$`, `^api\.anthropic\.com$`},
+	"codex":  {`^auth\.openai\.com$`, `^chatgpt\.com$`, `^api\.openai\.com$`},
+}
+
+func (s Spec) agent(name string) AgentState { return s.Agents[name] }
+
+// Profile returns the proxy profile of the VM: its listeners, its allow list and, for every agent that is logged
+// in, the rule that swaps the dummy token for the real one. While a login window is open it is the login profile.
 func (s Spec) Profile() (proxy.ProfileConfig, error) {
+	if s.LoginWindow != "" {
+		return s.loginProfile(s.LoginWindow)
+	}
+	pc, err := s.baseProfile()
+	if err != nil {
+		return pc, err
+	}
+	if s.agent("claude").LoggedIn {
+		pc.Allow = append(pc.Allow, proxy.AllowConfig{Host: `^claude\.ai$`, Ports: []int{443}}, proxy.AllowConfig{Host: `^downloads\.claude\.ai$`, Ports: []int{443}})
+		pc.Inject = append(pc.Inject, proxy.InjectConfig{Host: "api.anthropic.com", Scheme: "https",
+			DummyFile: keeper.DummyClaude(s.Name), Token: proxy.TokenConfig{Kind: "claude-oauth", Path: keeper.ClaudeCreds(s.Name)}, Paths: claudePaths})
+	}
+	if s.agent("codex").LoggedIn {
+		pc.Inject = append(pc.Inject, proxy.InjectConfig{Host: "chatgpt.com", Scheme: "https",
+			DummyFile: keeper.DummyCodex(s.Name), Token: proxy.TokenConfig{Kind: "bearer-file", Path: keeper.CodexAccess(s.Name)}, Paths: codexPaths})
+	}
+	return pc, nil
+}
+
+// loginProfile opens only what the login of one agent needs and injects nothing, so that the real login traffic passes untouched.
+func (s Spec) loginProfile(agent string) (proxy.ProfileConfig, error) {
+	hosts, ok := loginHosts[agent]
+	if !ok {
+		return proxy.ProfileConfig{}, fmt.Errorf("unknown agent %q", agent)
+	}
+	pc, err := s.baseProfile()
+	if err != nil {
+		return pc, err
+	}
+	for _, h := range hosts {
+		pc.Allow = append(pc.Allow, proxy.AllowConfig{Host: h, Ports: []int{443}})
+	}
+	return pc, nil
+}
+
+// LoginProfile is the profile used while the login window of an agent is open.
+func (s Spec) LoginProfile(agent string) (proxy.ProfileConfig, error) { return s.loginProfile(agent) }
+
+func (s Spec) baseProfile() (proxy.ProfileConfig, error) {
 	allow := append([]proxy.AllowConfig(nil), BaseAllow...)
 	for _, a := range s.Allow {
 		pa, err := ParseAllow(a)

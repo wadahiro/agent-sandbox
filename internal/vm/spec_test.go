@@ -304,3 +304,69 @@ func TestCheckForwardsFree(t *testing.T) {
 		t.Errorf("a VM must not conflict with itself: %v", err)
 	}
 }
+
+func TestProfileInjectsOnlyForLoggedInAgents(t *testing.T) {
+	t.Setenv("ASB_HOME", "/asb")
+	s := baseSpec()
+	p, err := s.Profile()
+	if err != nil || len(p.Inject) != 0 {
+		t.Fatalf("a VM without agents must inject nothing: %+v %v", p.Inject, err)
+	}
+	s.Agents = map[string]AgentState{"claude": {Installed: true, LoggedIn: true}, "codex": {Installed: true}}
+	p, _ = s.Profile()
+	if len(p.Inject) != 1 || p.Inject[0].Host != "api.anthropic.com" || p.Inject[0].Token.Kind != "claude-oauth" {
+		t.Fatalf("claude rule = %+v", p.Inject)
+	}
+	if p.Inject[0].Token.Path != "/asb/keeper/dev/claude-creds.json" || p.Inject[0].DummyFile != "/asb/keeper/dev/claude-dummy" {
+		t.Errorf("paths = %q %q", p.Inject[0].Token.Path, p.Inject[0].DummyFile)
+	}
+	s.Agents["codex"] = AgentState{Installed: true, LoggedIn: true}
+	p, _ = s.Profile()
+	if len(p.Inject) != 2 || p.Inject[1].Host != "chatgpt.com" || p.Inject[1].Token.Kind != "bearer-file" {
+		t.Fatalf("codex rule = %+v", p.Inject)
+	}
+	for _, in := range p.Inject {
+		if len(in.Paths) == 0 || in.Scheme != "https" {
+			t.Errorf("rule %+v must be https with an explicit path list", in)
+		}
+	}
+}
+
+func TestLoginWindowProfileOpensLoginHostsAndInjectsNothing(t *testing.T) {
+	s := baseSpec()
+	s.Agents = map[string]AgentState{"claude": {Installed: true, LoggedIn: true}, "codex": {Installed: true, LoggedIn: true}}
+	s.LoginWindow = "codex"
+	p, err := s.Profile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Inject) != 0 {
+		t.Fatal("no credential may be injected while a login window is open")
+	}
+	hosts := map[string]bool{}
+	for _, a := range p.Allow {
+		hosts[a.Host] = true
+	}
+	for _, h := range []string{`^auth\.openai\.com$`, `^chatgpt\.com$`} {
+		if !hosts[h] {
+			t.Errorf("the codex login needs %s", h)
+		}
+	}
+	if hosts[`^platform\.claude\.com$`] {
+		t.Error("only the hosts of the agent being logged in may be opened")
+	}
+	s.LoginWindow = "nonsense"
+	if _, err := s.Profile(); err == nil {
+		t.Error("an unknown agent must be refused")
+	}
+}
+
+func TestAllowPresetsParse(t *testing.T) {
+	for name, entries := range AllowPresets {
+		for _, e := range entries {
+			if _, err := ParseAllow(e); err != nil {
+				t.Errorf("preset %s: %v", name, err)
+			}
+		}
+	}
+}

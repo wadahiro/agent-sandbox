@@ -81,3 +81,23 @@ func Exec(instance, script string) (string, error) {
 	err := cmd.Run()
 	return buf.String(), err
 }
+
+// Copy copies a host file into the VM.
+func Copy(instance, local, remote string) error {
+	_, err := Run("copy", local, instance+":"+remote)
+	return err
+}
+
+// Pipe runs a command in the VM with the given bytes on its standard input and returns the combined output.
+func Pipe(instance string, stdin []byte, argv ...string) (string, error) {
+	args := append([]string{"shell", instance, "--"}, argv...)
+	cmd := exec.Command("limactl", args...)
+	cmd.Stdin = bytes.NewReader(stdin)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	if err != nil {
+		return out.String(), fmt.Errorf("%s: %w\n%s", strings.Join(argv, " "), err, tail(strings.TrimSpace(errb.String()), 800))
+	}
+	return out.String(), nil
+}
