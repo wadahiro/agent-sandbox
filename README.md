@@ -1,0 +1,38 @@
+# agent-sandbox (`asb`)
+
+Run coding agents (Claude Code, Codex, ...) in an isolated Lima VM on macOS, with their network access, credentials and
+worktree environments under your control. Status: early prototype (milestone 1).
+
+## What it does today
+
+- `asb up NAME` creates a hardened VM (rootless Docker, no sudo, no host mounts unless you ask for them) and makes the
+  host-side egress proxy serve it. Everything the VM user does on ports 80, 443 and 53 is redirected to that proxy;
+  everything else is blocked. Names are resolved only for hosts on the allow list.
+- `asb doctor NAME` verifies the isolation from the inside. `asb doctor NAME -boot` additionally reboots the VM and proves
+  that nothing is reachable during the first seconds after boot.
+- `asb shell`, `asb down`, `asb destroy`, `asb ls` manage the VMs. asb only ever touches VMs it created (`asb-` prefix and a state file).
+
+See `docs/DESIGN.md` for the design and `spike/FINDINGS.md` for what was verified and what was not.
+
+## Quick start
+
+Requires macOS, [Lima](https://lima-vm.io) 2.x and Go (see `mise.toml`).
+
+```sh
+go build -o asb ./cmd/asb
+./asb up dev -memory 4 -mount "$PWD"      # first boot installs Docker and takes a few minutes
+./asb doctor dev                           # 22 checks, all must pass
+./asb doctor dev -boot                     # ~4 minutes; reboots the VM and probes the boot window
+./asb shell dev
+./asb destroy dev -y
+```
+
+- State lives in `~/.local/share/asb` (override with `ASB_HOME`). Do not mount your home directory into VMs; asb refuses mounts that contain its state directory (CA key, credentials).
+- On macOS versions or Intel Macs where Lima's `vz` is not available, use `asb up NAME -vm-type qemu`.
+- Allow more hosts with `-allow '^github\.com$:443'` (repeatable). Docker Hub is allowed by default.
+
+## Known limits
+
+- A writable mount is trusted by the host: files the agent writes there (`.git/config`, git hooks, `mise.toml`, ...) may later be used by tools running on the host.
+- Only one VM at a time can own host ports 80/443 if you forward them; asb forwards nothing unless you pass `-forward guest:host` (host port >= 1024).
+- Credential injection, the login flow and agent installation are not wired into the CLI yet (the proxy supports them; see `docs/DESIGN.md`).

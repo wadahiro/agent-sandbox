@@ -42,6 +42,20 @@ The target machines are Apple Silicon and Intel Macs. It should also be usable b
   will be verified, and the default will change to shared if there are no problems.
   To hand work over across modes, write a summary to `.claude/handoff.md` and have the new conversation read it.
 
+## Sandbox VM lifecycle (milestone 1)
+- `asb up` writes `$ASB_HOME/vms/<name>/{state.json,lima.yaml}` and `$ASB_HOME/proxy/profiles.d/<name>.json`, starts (or reloads with SIGHUP) the single
+  `asb proxy` daemon, then creates and starts the Lima instance `asb-<name>`. The Lima definition is generated in full (no Lima template).
+- Every VM gets its own port range (19100 + 10 * slot): explicit proxy, transparent TLS, transparent HTTP, DNS, and one reserved for the login window.
+  The VM is identified by the port it talks to. The proxy adds, removes and restarts profiles on SIGHUP without touching the other VMs' connections.
+- Provision order (all but the last run as root): sudo deny + egress unit installed (enabled, not applied) -> bootstrap once (packages, Docker, sysctl) ->
+  apply the egress rules -> rootless Docker setup as the user. From the second boot on `asb-egress.service` applies the rules before networking
+  and before any user session; the default policy is DROP before any rule is touched, so a partial failure stays closed.
+- sudo is denied for every user except root through a persistent sudoers file that sorts after cloud-init's (Lima runs the user-mode provision as root through `sudo -u`).
+- Forwarded ports: none unless declared (`-forward guest:host`); a final rule ignores every other guest port. The Docker socket is not forwarded.
+- Mounts: none by default. `-mount` (read-write) and `-mount-ro` are refused when the path contains asb's state directory or is the home directory.
+- `asb doctor` runs the in-VM checks; `-boot` installs three boot-time probes (systemd user unit, cron `@reboot`, `restart: always` container), reboots and reports any leak.
+- Known limit: writable mounts are trusted by host tools (see README).
+
 ## Open / Unverified
 - Natural expiry, Codex refresh (about 10 days), and how a refresh failure appears (on a 503, the client silently retries).
 - Login mode (`asb login`: open a time window, move the credentials to the host, and replace the sandbox VM's copy with a dummy token), and storing the host's credentials in the keychain.
