@@ -1,0 +1,103 @@
+package wt
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestSanitize(t *testing.T) {
+	for in, want := range map[string]string{"feature/Login_2": "feature-login-2", "  X ": "x", "a--b": "a-b"} {
+		if got, err := Sanitize(in); err != nil || got != want {
+			t.Errorf("Sanitize(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	if _, err := Sanitize("///"); err == nil {
+		t.Error("a name without letters or digits must be rejected")
+	}
+	long, _ := Sanitize(strings.Repeat("ab-", 30))
+	if len(long) > 30 || strings.HasSuffix(long, "-") {
+		t.Errorf("long name: %q", long)
+	}
+}
+
+func TestNewEnv(t *testing.T) {
+	e, err := NewEnv("My_App", "feature/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Project != "my-app-feature-x" || e.Domain != "feature-x.my-app.localhost" || e.Name != "feature-x" {
+		t.Fatalf("%+v", e)
+	}
+	if !strings.Contains(e.File(), "COMPOSE_PROJECT_NAME=my-app-feature-x\n") {
+		t.Error(e.File())
+	}
+}
+
+const cfg = `{"services":{"traefik":{"ports":[{"mode":"ingress","target":443,"published":"443","protocol":"tcp"},{"target":80,"published":"80"}]},
+"db":{"ports":[{"target":5432,"published":"5432"}]},"app":{"ports":[{"target":8080}]},"plain":{}}}`
+
+func TestComposeConfigAndOverride(t *testing.T) {
+	ports, err := ComposeConfig([]byte(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ports["traefik"]) != 2 || len(ports["db"]) != 1 || len(ports["app"]) != 0 {
+		t.Fatalf("%v", ports)
+	}
+	o := Override(ports)
+	if !strings.Contains(o, "  traefik:\n    ports: !reset []") || !strings.Contains(o, "  db:\n") || strings.Contains(o, "app") {
+		t.Fatalf("override:\n%s", o)
+	}
+	if !strings.Contains(Override(nil), "services: {}") {
+		t.Error("empty override must stay valid YAML")
+	}
+}
+
+func TestFindEntry(t *testing.T) {
+	ports, _ := ComposeConfig([]byte(cfg))
+	e, err := FindEntry(ports, "")
+	if err != nil || e.Service != "traefik" || e.HTTPS != 443 || e.HTTP != 80 {
+		t.Fatalf("%+v %v", e, err)
+	}
+	if _, err := FindEntry(ports, "db"); err == nil {
+		t.Error("a configured entry that publishes neither 80 nor 443 must be rejected")
+	}
+	if _, err := FindEntry(map[string][]Port{"db": {{Target: 5432, Published: 5432}}}, ""); err == nil {
+		t.Error("no entry must be an error")
+	}
+}
+
+func TestEdgeDynamic(t *testing.T) {
+	d := EdgeDynamic(Registration{Project: "app-a", Domain: "a.app.localhost", Container: "app-a-traefik-1", HTTPS: 443, HTTP: 80})
+	for _, want := range []string{"HostSNIRegexp(`^(.+\\\\.)?a\\\\.app\\\\.localhost$`)", "passthrough: true", `address: "app-a-traefik-1:443"`, `url: "http://app-a-traefik-1:80"`, "entryPoints: [web]"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("missing %q in\n%s", want, d)
+		}
+	}
+	if strings.Contains(EdgeDynamic(Registration{Project: "p", Domain: "d.localhost", Container: "c", HTTP: 80}), "tcp:") {
+		t.Error("no TLS router without a TLS entry")
+	}
+}
+
+func TestComposeFiles(t *testing.T) {
+	has := func(m ...string) func(string) bool {
+		return func(f string) bool {
+			for _, x := range m {
+				if x == f {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	got := ComposeFiles(nil, has("compose.yml", "compose.override.yml"))
+	if len(got) != 2 || got[0] != "compose.yml" || got[1] != "compose.override.yml" {
+		t.Fatalf("%v", got)
+	}
+	if ComposeFiles(nil, has()) != nil {
+		t.Error("nothing found must give nil")
+	}
+	if got := ComposeFiles([]string{"x.yaml"}, has("compose.yaml")); got[0] != "x.yaml" {
+		t.Error("configured files win")
+	}
+}
