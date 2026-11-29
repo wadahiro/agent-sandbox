@@ -63,7 +63,7 @@ func cmdPort(args []string) error {
 	return fmt.Errorf("unknown port command %q (publish, unpublish, ls)", verb)
 }
 
-// parsePortSpec reads "GUEST" or "HOST:GUEST". Host ports below 1024 are refused: those need -forward at creation.
+// parsePortSpec reads "GUEST" or "HOST:GUEST".
 func parsePortSpec(s string) (vm.Forward, error) {
 	host, guest := s, s
 	if i := strings.Index(s, ":"); i >= 0 {
@@ -73,9 +73,6 @@ func parsePortSpec(s string) (vm.Forward, error) {
 	g, err2 := strconv.Atoi(guest)
 	if err1 != nil || err2 != nil || g < 1 || g > 65535 || h < 1 || h > 65535 {
 		return vm.Forward{}, fmt.Errorf("port spec %q: use GUEST or HOST:GUEST", s)
-	}
-	if h < 1024 {
-		return vm.Forward{}, fmt.Errorf("host port %d is below 1024; use \"asb up -forward\" for 80/443 (they listen on all interfaces)", h)
 	}
 	return vm.Forward{Guest: g, Host: h}, nil
 }
@@ -123,6 +120,9 @@ func publishPort(spec *vm.Spec, f vm.Forward) error {
 		return err
 	}
 	fmt.Printf("http://127.0.0.1:%d -> VM port %d\n", f.Host, f.Guest)
+	if f.Host < 1024 {
+		fmt.Fprintf(os.Stderr, "warning: host ports below 1024 listen on every interface (macOS allows no other way), so port %d is reachable from your network\n", f.Host)
+	}
 	return nil
 }
 
@@ -157,7 +157,7 @@ func portLs(spec vm.Spec) error {
 		fmt.Printf("%-24s %d   (asb up -forward)\n", fmt.Sprintf("%s:%d", f.HostIP(), f.Host), f.Guest)
 	}
 	for _, f := range spec.Published {
-		fmt.Printf("%-24s %d\n", fmt.Sprintf("127.0.0.1:%d", f.Host), f.Guest)
+		fmt.Printf("%-24s %d\n", fmt.Sprintf("%s:%d", f.HostIP(), f.Host), f.Guest)
 	}
 	return nil
 }

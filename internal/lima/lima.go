@@ -114,13 +114,18 @@ func SSHConfig(instance string) string {
 }
 
 // Forward adds (or, with cancel, removes) a local forward on the live ssh connection of the instance:
-// 127.0.0.1:host on the Mac to 127.0.0.1:guest in the VM.
+// host on the Mac to 127.0.0.1:guest in the VM. Ports below 1024 listen on every interface, because macOS lets
+// an unprivileged process bind them only that way; the others listen on 127.0.0.1.
 func Forward(instance string, host, guest int, cancel bool) error {
 	op := "forward"
 	if cancel {
 		op = "cancel"
 	}
-	spec := fmt.Sprintf("127.0.0.1:%d:127.0.0.1:%d", host, guest)
+	bind := "127.0.0.1"
+	if host < 1024 {
+		bind = "0.0.0.0"
+	}
+	spec := fmt.Sprintf("%s:%d:127.0.0.1:%d", bind, host, guest)
 	cmd := exec.Command("ssh", "-F", SSHConfig(instance), "-O", op, "-L", spec, "lima-"+instance)
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
