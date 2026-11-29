@@ -193,7 +193,7 @@ func cmdEdge(args []string) error {
 		return err
 	}
 	if len(rest) == 0 {
-		return fmt.Errorf("usage: asb edge [-vm NAME] add HOST:PORT PROJECT[/SERVICE][:PORT] | rm HOST:PORT | ls | sync")
+		return fmt.Errorf("usage: asb edge [-vm NAME] add HOST:PORT PROJECT[/SERVICE][:PORT] | rm HOST:PORT | ls | sync | watch")
 	}
 	if err := t.ensureStateDirs(); err != nil {
 		return err
@@ -217,8 +217,10 @@ func cmdEdge(args []string) error {
 		return edgeLs(t)
 	case "sync":
 		return syncEdge(t)
+	case "watch":
+		return edgeWatch(t)
 	}
-	return fmt.Errorf("unknown edge command %q (add, rm, ls, sync)", rest[0])
+	return fmt.Errorf("unknown edge command %q (add, rm, ls, sync, watch)", rest[0])
 }
 
 func edgeAdd(t *target, r Rule) error {

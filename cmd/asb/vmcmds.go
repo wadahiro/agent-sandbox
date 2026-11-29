@@ -148,6 +148,9 @@ func cmdUp(args []string) error {
 		return fmt.Errorf("the VM is in state %q", st)
 	}
 	restorePublished(spec)
+	if err := startWatcher(spec); err != nil {
+		fmt.Fprintf(os.Stderr, "asb: could not start the edge watcher: %v\n", err)
+	}
 	fmt.Printf("VM %q is running (proxy ports %d-%d on 127.0.0.1).\n  asb shell %s\n  asb doctor %s\n", name, spec.Ports.Explicit, spec.Ports.Login, name, name)
 	return nil
 }
@@ -170,6 +173,7 @@ func cmdDown(args []string) error {
 		fmt.Printf("%s is not running (%s)\n", name, orDash(st))
 		return nil
 	}
+	stopWatcher(name)
 	return lima.Stop(spec.Instance())
 }
 
@@ -200,6 +204,7 @@ func cmdDestroy(args []string) error {
 	if err := removeProfile(name); err != nil {
 		return err
 	}
+	stopWatcher(name)
 	if err := vm.Remove(name); err != nil {
 		return err
 	}
