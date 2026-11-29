@@ -355,6 +355,7 @@ func cmdLogin(args []string) error {
 	spec.Agents[agent] = st
 	closeWindow() // saves LoggedIn together with the cleared window and switches the proxy to the normal profile
 	fmt.Printf("logged in. The real credentials are in %s; the VM only has dummies.\n", keeper.Dir(name))
+	fmt.Printf("Start it with: asb run %s %s\n", name, agent)
 	return nil
 }
 
@@ -479,6 +480,11 @@ func cmdRun(args []string) error {
 	}
 	if !spec.Agents[agent].LoggedIn {
 		return fmt.Errorf("%s is not logged in; run: asb install %s %s && asb login %s %s", agent, name, agent, name, agent)
+	}
+	if agent == "codex" {
+		if err := ensureCodexDummy(spec); err != nil {
+			return err
+		}
 	}
 	if err := ensureProxy(); err != nil {
 		return err
@@ -686,4 +692,33 @@ func loggedAllow() string {
 		b = append(b, "Bash(asb-logged -- "+t+":*)")
 	}
 	return strings.Join(b, " ")
+}
+
+// ensureCodexDummy puts a dummy auth.json back into the VM when it is missing. `codex login` removes the existing
+// auth.json before it starts, so an `asb login` that was interrupted leaves the VM without one although the real
+// credentials are safe in the keeper; the client would then show its sign-in menu.
+func ensureCodexDummy(spec vm.Spec) error {
+	out, err := lima.Exec(spec.Instance(), `test -s "$HOME/.asb/codex/auth.json" && echo yes || echo no`)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(out) == "yes" {
+		return nil
+	}
+	real, err := os.ReadFile(keeper.CodexAuth(spec.Name))
+	if err != nil {
+		return fmt.Errorf("the VM has no Codex credentials and the keeper has none either; run: asb login %s codex", spec.Name)
+	}
+	dummy, dummyTok, _, err := keeper.CodexDummy(real)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "asb: restoring the dummy Codex credentials in the VM (they were removed, probably by an interrupted login)")
+	if err := keeper.Write(keeper.DummyCodex(spec.Name), []byte(dummyTok)); err != nil {
+		return err
+	}
+	if _, err := lima.Pipe(spec.Instance(), dummy, "bash", "-c", `umask 077; mkdir -p "$HOME/.asb/codex" && cat > "$HOME/.asb/codex/auth.json"`); err != nil {
+		return err
+	}
+	return applyProfile(spec)
 }
