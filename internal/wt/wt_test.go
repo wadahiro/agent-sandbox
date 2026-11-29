@@ -101,3 +101,19 @@ func TestComposeFiles(t *testing.T) {
 		t.Error("configured files win")
 	}
 }
+
+func TestHostPatternAndRuleID(t *testing.T) {
+	got := EdgeDynamic(Registration{Host: "*.dev1.example.com", ID: "r-x-443", Project: "p", Container: "c", HTTPS: 8443})
+	if !strings.Contains(got, `HostSNIRegexp(`+"`"+`^.+\\.dev1\\.example\\.com$`+"`"+`)`) {
+		t.Fatalf("wildcard pattern wrong:\n%s", got)
+	}
+	if !strings.Contains(got, "r-x-443-tls") {
+		t.Fatalf("router names must use the ID:\n%s", got)
+	}
+	if !ValidHost("*.dev1.example.com") || ValidHost("a`b.com") || ValidHost("") || ValidHost("A.com") {
+		t.Fatal("ValidHost")
+	}
+	if RuleID("*.a.com", 443) != "r-wild-a-com-443" {
+		t.Fatal(RuleID("*.a.com", 443))
+	}
+}

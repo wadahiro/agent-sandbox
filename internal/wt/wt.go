@@ -148,6 +148,8 @@ func FindEntry(ports map[string][]Port, configured string) (Entry, error) {
 
 // Registration is what the edge router needs to know about a running worktree.
 type Registration struct {
+	ID        string   `json:"id,omitempty"`   // names the routers and the file; the project when empty
+	Host      string   `json:"host,omitempty"` // host pattern ("app.example.com" or "*.example.com"); the domain and its subdomains when empty
 	Project   string   `json:"project"`
 	Name      string   `json:"name"`
 	Domain    string   `json:"domain"`
@@ -161,7 +163,8 @@ type Registration struct {
 // EdgeDynamic renders the Traefik dynamic configuration for one worktree: TLS passthrough by SNI on 443 (the worktree
 // terminates TLS itself) and a Host router on 80.
 func EdgeDynamic(r Registration) string {
-	re := "^(.+\\\\.)?" + strings.ReplaceAll(regexp.QuoteMeta(r.Domain), `\`, `\\`) + "$"
+	re := HostPattern(r.Host, r.Domain)
+	r.Project = r.Key()
 	var b strings.Builder
 	if r.HTTPS != 0 {
 		fmt.Fprintf(&b, "tcp:\n  routers:\n    %[1]s-tls:\n      entryPoints: [websecure]\n      rule: \"HostSNIRegexp(`%[2]s`)\"\n      tls:\n        passthrough: true\n      service: %[1]s-tls\n  services:\n    %[1]s-tls:\n      loadBalancer:\n        servers:\n          - address: \"%[3]s:%[4]d\"\n", r.Project, re, r.Container, r.HTTPS)
@@ -204,10 +207,43 @@ func SafeName(s string) bool { return safeName.MatchString(s) }
 
 // Valid reports whether every name in the registration is safe to render.
 func (r Registration) Valid() error {
-	for _, n := range append([]string{r.Project, r.Container}, r.Networks...) {
+	for _, n := range append([]string{r.Key(), r.Project, r.Container}, r.Networks...) {
 		if !SafeName(n) {
 			return fmt.Errorf("unsafe name %q", n)
 		}
 	}
 	return nil
+}
+
+// Key is the identity of a registration: its ID, else its project.
+func (r Registration) Key() string {
+	if r.ID != "" {
+		return r.ID
+	}
+	return r.Project
+}
+
+// HostPattern returns the regular expression (already escaped for a double-quoted YAML string) that matches the
+// registration's host names: the pattern when there is one ("*." matches any subdomain, not the apex), else the
+// domain and everything below it.
+func HostPattern(host, domain string) string {
+	esc := func(s string) string { return strings.ReplaceAll(regexp.QuoteMeta(s), `\`, `\\`) }
+	switch {
+	case host == "":
+		return "^(.+\\\\.)?" + esc(domain) + "$"
+	case strings.HasPrefix(host, "*."):
+		return "^.+\\\\." + esc(host[2:]) + "$"
+	}
+	return "^" + esc(host) + "$"
+}
+
+var hostRe = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
+
+// ValidHost reports whether s is a host name or a "*." wildcard fit to be placed in a router rule.
+func ValidHost(s string) bool { return len(s) <= 253 && hostRe.MatchString(s) }
+
+// RuleID derives a stable, file-name-safe identity for a host and port.
+func RuleID(host string, port int) string {
+	h := strings.ReplaceAll(strings.ReplaceAll(host, "*", "wild"), ".", "-")
+	return fmt.Sprintf("r-%s-%d", h, port)
 }

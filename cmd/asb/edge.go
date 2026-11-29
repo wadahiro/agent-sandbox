@@ -61,15 +61,29 @@ func syncEdge(t *target) error {
 	if err != nil {
 		return err
 	}
+	rules, err := t.loadRules()
+	if err != nil {
+		return err
+	}
+	for _, rule := range rules {
+		reg, err := t.resolve(rule)
+		if err != nil {
+			if _, ok := err.(pending); !ok {
+				fmt.Fprintf(os.Stderr, "asb: rule %s: %v\n", rule.key(), err)
+			}
+			continue
+		}
+		regs = append(regs, reg)
+	}
 	dir := t.edgeDir() + "/dynamic"
 	var keep []string
 	want := map[string]bool{}
 	for _, r := range regs {
 		if err := r.Valid(); err != nil {
-			fmt.Fprintf(os.Stderr, "asb: skipping %s: %v\n", r.Project, err)
+			fmt.Fprintf(os.Stderr, "asb: skipping %s: %v\n", r.Key(), err)
 			continue
 		}
-		name := r.Project + ".yaml"
+		name := r.Key() + ".yaml"
 		if err := t.writeFile(dir+"/"+name, []byte(wt.EdgeDynamic(r)), "0644"); err != nil {
 			return err
 		}
