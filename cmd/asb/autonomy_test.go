@@ -35,8 +35,11 @@ func TestAutonomyCodex(t *testing.T) {
 	if a := strings.Join(autonomyArgsCodex("full", nil), " "); a != "--dangerously-bypass-approvals-and-sandbox" {
 		t.Fatalf("full: %q", a)
 	}
-	if a := strings.Join(autonomyArgsCodex("allowlist", nil), " "); a != "-a never -s workspace-write" {
-		t.Fatalf("allowlist: %q", a)
+	// Codex's sandbox cannot start in the VM, so the other levels must switch it off and keep approvals.
+	for _, lvl := range []string{"ask", "edits", "allowlist"} {
+		if a := strings.Join(autonomyArgsCodex(lvl, nil), " "); a != "-s danger-full-access -a on-request" {
+			t.Fatalf("%s: %q", lvl, a)
+		}
 	}
 	if a := autonomyArgsCodex("full", []string{"-s", "read-only"}); len(a) != 0 {
 		t.Fatalf("explicit flag must win: %v", a)

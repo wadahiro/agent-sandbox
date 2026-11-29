@@ -87,7 +87,8 @@ type Spec struct {
 	Ports       Ports     `json:"ports"`
 	Mounts      []Mount   `json:"mounts"`
 	Forwards    []Forward `json:"forwards"`
-	Allow       []string  `json:"allow"` // extra allow-list entries (host regex, optional ":port,port")
+	Autonomy    string    `json:"autonomy,omitempty"` // default for asb run: ask, edits, allowlist or full
+	Allow       []string  `json:"allow"`              // extra allow-list entries (host regex, optional ":port,port")
 	// Agents records what was installed and logged in. LoginWindow names the agent whose login window is open
 	// (the proxy profile is then the permissive login profile); anything non-empty and found later is stale.
 	Agents      map[string]AgentState `json:"agents,omitempty"`
@@ -515,4 +516,20 @@ func hostPortFree(port int) bool {
 	}
 	l.Close()
 	return true
+}
+
+// AutonomyLevels are the values of Spec.Autonomy and of "asb run -autonomy".
+var AutonomyLevels = []string{"ask", "edits", "allowlist", "full"}
+
+// ValidAutonomy reports whether level is one of AutonomyLevels ("" counts as unset and is valid).
+func ValidAutonomy(level string) bool {
+	if level == "" {
+		return true
+	}
+	for _, l := range AutonomyLevels {
+		if l == level {
+			return true
+		}
+	}
+	return false
 }

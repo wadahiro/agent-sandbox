@@ -36,6 +36,7 @@ func cmdUp(args []string) error {
 	var rw, ro, allow, fwd multiFlag
 	fs.Var(&rw, "mount", "host directory to mount read-write at the same path (repeatable; never the home directory)")
 	fs.Var(&ro, "mount-ro", "host directory to mount read-only (repeatable)")
+	autonomy := fs.String("autonomy", "", "default autonomy for asb run (new VMs): ask, edits, allowlist or full")
 	var presets multiFlag
 	fs.Var(&presets, "allow-preset", "allow a toolchain's hosts: "+presetNames()+" (repeatable)")
 	fs.Var(&allow, "allow", `extra allowed host: regex or regex:port,port, e.g. '^github\.com$:443' (repeatable)`)
@@ -60,6 +61,9 @@ func cmdUp(args []string) error {
 		if err != nil {
 			return err
 		}
+		if !vm.ValidAutonomy(*autonomy) {
+			return fmt.Errorf("unknown autonomy %q (known: %s)", *autonomy, strings.Join(vm.AutonomyLevels, ", "))
+		}
 		for _, pr := range presets {
 			entries, ok := vm.AllowPresets[pr]
 			if !ok {
@@ -68,7 +72,7 @@ func cmdUp(args []string) error {
 			allow = append(allow, entries...)
 		}
 		spec = vm.Spec{Name: name, Slot: slot, VMType: *vmType, CPUs: *cpus, MemoryGiB: *mem, DiskGiB: *disk,
-			HostGateway: vm.DefaultGateway, Ports: vm.PortsFor(slot), Allow: allow, CreatedAt: time.Now()}
+			HostGateway: vm.DefaultGateway, Ports: vm.PortsFor(slot), Allow: allow, Autonomy: *autonomy, CreatedAt: time.Now()}
 		for _, p := range rw {
 			real, err := vm.CheckMount(p)
 			if err != nil {
@@ -328,5 +332,37 @@ func cmdAllow(args []string) error {
 		return err
 	}
 	fmt.Printf("allow list of %s now has %d extra entries (applied)\n", name, len(out))
+	return nil
+}
+
+// cmdAutonomy shows or sets the default autonomy level that asb run uses for a VM.
+func cmdAutonomy(args []string) error {
+	fs := flag.NewFlagSet("autonomy", flag.ExitOnError)
+	name, rest, err := needName(fs, args)
+	if err != nil {
+		return err
+	}
+	fs.Parse(rest)
+	spec, err := vm.Load(name)
+	if err != nil {
+		return fmt.Errorf("no VM named %q", name)
+	}
+	if fs.NArg() == 0 {
+		lvl := spec.Autonomy
+		if lvl == "" {
+			lvl = "ask"
+		}
+		fmt.Println(lvl)
+		return nil
+	}
+	lvl := fs.Arg(0)
+	if lvl == "" || !vm.ValidAutonomy(lvl) {
+		return fmt.Errorf("unknown autonomy %q (known: %s)", lvl, strings.Join(vm.AutonomyLevels, ", "))
+	}
+	spec.Autonomy = lvl
+	if err := spec.Save(); err != nil {
+		return err
+	}
+	fmt.Printf("%s: asb run now defaults to autonomy %q\n", name, lvl)
 	return nil
 }

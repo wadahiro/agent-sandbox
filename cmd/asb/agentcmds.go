@@ -457,7 +457,7 @@ func findSecrets(instance string, secrets []string) ([]string, error) {
 
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	autonomy := fs.String("autonomy", "ask", "how far the agent may act without asking: ask, edits, allowlist, full (see docs)")
+	autonomy := fs.String("autonomy", "", "how far the agent may act without asking: ask, edits, allowlist, full (default: the VM's setting, else ask)")
 	name, rest, err := needName(fs, args)
 	if err != nil {
 		return err
@@ -474,6 +474,15 @@ func cmdRun(args []string) error {
 	spec, err := runningSpec(name)
 	if err != nil {
 		return err
+	}
+	if *autonomy == "" {
+		*autonomy = spec.Autonomy
+	}
+	if *autonomy == "" {
+		*autonomy = "ask"
+	}
+	if !vm.ValidAutonomy(*autonomy) {
+		return fmt.Errorf("unknown autonomy %q (known: %s)", *autonomy, strings.Join(vm.AutonomyLevels, ", "))
 	}
 	if err := healStaleLoginWindow(&spec); err != nil {
 		return err
@@ -664,19 +673,17 @@ func autonomyArgsClaude(level string, user []string) []string {
 	return nil
 }
 
+// autonomyArgsCodex maps an autonomy level to Codex flags. Codex's own sandbox (bubblewrap) cannot start in the VM,
+// because the VM does not allow unprivileged user namespaces, so every level runs without it and the VM is the
+// boundary. Codex has no allow list: edits and allowlist therefore fall back to asking for approval.
 func autonomyArgsCodex(level string, user []string) []string {
 	if hasAnyFlag(user, "-a", "--ask-for-approval", "-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--approve-for-me") {
 		return nil
 	}
-	switch level {
-	case "edits":
-		return []string{"-a", "on-request", "-s", "workspace-write"}
-	case "allowlist":
-		return []string{"-a", "never", "-s", "workspace-write"}
-	case "full":
+	if level == "full" {
 		return []string{"--dangerously-bypass-approvals-and-sandbox"}
 	}
-	return nil
+	return []string{"-s", "danger-full-access", "-a", "on-request"}
 }
 
 // loggedTools are the build and test commands the noisy-command hook sends through asb-logged. They are allowed in
