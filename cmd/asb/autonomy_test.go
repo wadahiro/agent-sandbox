@@ -12,6 +12,9 @@ func TestAutonomyClaude(t *testing.T) {
 	if a := strings.Join(autonomyArgsClaude("full", nil), " "); a != "--permission-mode bypassPermissions" {
 		t.Fatalf("full: %q", a)
 	}
+	if a := strings.Join(autonomyArgsClaude("auto", nil), " "); a != "--permission-mode auto" {
+		t.Fatalf("auto: %q", a)
+	}
 	a := autonomyArgsClaude("allowlist", nil)
 	if len(a) != 4 || a[1] != "dontAsk" || a[2] != "--allowedTools" || !strings.Contains(a[3], "Bash(asb-logged -- mvn:*)") {
 		t.Fatalf("allowlist: %v", a)
@@ -36,7 +39,7 @@ func TestAutonomyCodex(t *testing.T) {
 		t.Fatalf("full: %q", a)
 	}
 	// Codex's sandbox cannot start in the VM, so the other levels must switch it off and keep approvals.
-	for _, lvl := range []string{"ask", "edits", "allowlist"} {
+	for _, lvl := range []string{"ask", "edits", "allowlist", "auto"} {
 		if a := strings.Join(autonomyArgsCodex(lvl, nil), " "); a != "-s danger-full-access -a on-request" {
 			t.Fatalf("%s: %q", lvl, a)
 		}

@@ -457,7 +457,8 @@ func findSecrets(instance string, secrets []string) ([]string, error) {
 
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	autonomy := fs.String("autonomy", "", "how far the agent may act without asking: ask, edits, allowlist, full (default: the VM's setting, else ask)")
+	autonomy := fs.String("autonomy", "", "how far the agent may act without asking: ask, edits, allowlist, auto, full (default: the VM's setting, else ask)")
+	fs.StringVar(autonomy, "a", "", "short for -autonomy")
 	name, rest, err := needName(fs, args)
 	if err != nil {
 		return err
@@ -653,6 +654,7 @@ func hasAnyFlag(args []string, names ...string) bool {
 //
 //	ask       Claude Code's normal prompts.
 //	edits     file edits are accepted; other actions still ask.
+//	auto      Claude Code's own auto mode: a classifier decides per action. Needs a provider that supports it.
 //	allowlist never asks: tools on the allow list run, everything else is denied and reported to the agent.
 //	full      everything runs without asking (whether deny rules still apply must be verified on the installed version).
 func autonomyArgsClaude(level string, user []string) []string {
@@ -667,6 +669,8 @@ func autonomyArgsClaude(level string, user []string) []string {
 			"Read Edit Write Glob Grep Bash(mise install:*) Bash(mise ls:*) Bash(mise run:*) Bash(ast-grep:*) Bash(rg:*) Bash(fd:*) Bash(jq:*) " +
 			"Bash(git add:*) Bash(git commit:*) Bash(git status:*) Bash(git diff:*) Bash(git log:*) Bash(git show:*) " +
 			"Bash(docker:*) Bash(ls:*) Bash(cat:*) Bash(head:*) Bash(tail:*) Bash(sed:*) Bash(wc:*) Bash(mkdir:*) Bash(tree:*)"}
+	case "auto":
+		return []string{"--permission-mode", "auto"}
 	case "full":
 		return []string{"--permission-mode", "bypassPermissions"}
 	}
@@ -675,7 +679,7 @@ func autonomyArgsClaude(level string, user []string) []string {
 
 // autonomyArgsCodex maps an autonomy level to Codex flags. Codex's own sandbox (bubblewrap) cannot start in the VM,
 // because the VM does not allow unprivileged user namespaces, so every level runs without it and the VM is the
-// boundary. Codex has no allow list: edits and allowlist therefore fall back to asking for approval.
+// boundary. Codex has no allow list and no classifier: edits, allowlist and auto therefore fall back to asking.
 func autonomyArgsCodex(level string, user []string) []string {
 	if hasAnyFlag(user, "-a", "--ask-for-approval", "-s", "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--approve-for-me") {
 		return nil
