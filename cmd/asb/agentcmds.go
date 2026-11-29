@@ -511,6 +511,9 @@ func cmdRun(args []string) error {
 			}
 		}
 	}
+	if err := syncWtEnv(spec.Instance()); err != nil {
+		return err
+	}
 	if agent == "claude" {
 		if err := syncClaudeConfig(spec.Instance()); err != nil {
 			return err
@@ -536,10 +539,12 @@ func cmdRun(args []string) error {
 	switch agent {
 	case "claude":
 		script = `cd "$1" 2>/dev/null || cd "$HOME"; shift
+eval "$("$HOME/.local/bin/asb-wt-env")"
 export ASB_PROJECT="$ASB_PROJECT" PATH="$HOME/.local/share/mise/shims:$PATH" CLAUDE_CONFIG_DIR="$HOME/.asb/claude" NODE_EXTRA_CA_CERTS="$HOME/.asb/ca.pem" DISABLE_AUTOUPDATER=1
 exec "$HOME/.local/bin/claude" "$@"`
 	case "codex":
 		script = `cd "$1" 2>/dev/null || cd "$HOME"; shift
+eval "$("$HOME/.local/bin/asb-wt-env")"
 export ASB_PROJECT="$ASB_PROJECT" PATH="$HOME/.local/share/mise/shims:$PATH" CODEX_HOME="$HOME/.asb/codex" SSL_CERT_FILE="$HOME/.asb/ca.pem"
 exec "$HOME/.local/bin/codex" "$@"`
 	}

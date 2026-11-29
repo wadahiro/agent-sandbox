@@ -14,6 +14,7 @@ commands:
   destroy NAME [-y]     delete the VM and its state
   install NAME [what]   install claude, codex, ast-grep and/or mise (fetched and verified on the host, then copied into the VM)
   autonomy NAME [LEVEL]   show or set the VM's default autonomy for run (ask, edits, allowlist, auto, full)
+  wt NAME new|up|stop|rm|ls|sync   worktree environments (run inside the repository; see docs)
   allow NAME [-preset P] [-remove] [REGEX[:ports]...]   show or change the VM's allow list (applied immediately)
   login NAME AGENT      open a login window, log in inside the VM, move the real credentials to the host
   run NAME [-a ask|edits|allowlist|auto|full] AGENT [...]   run claude or codex in the VM with dummy credentials (the proxy injects the real ones)
@@ -43,6 +44,8 @@ func main() {
 		err = cmdAllow(args)
 	case "autonomy":
 		err = cmdAutonomy(args)
+	case "wt":
+		err = cmdWt(args)
 	case "install":
 		err = cmdInstall(args)
 	case "login":
