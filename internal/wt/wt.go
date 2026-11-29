@@ -247,3 +247,16 @@ func RuleID(host string, port int) string {
 	h := strings.ReplaceAll(strings.ReplaceAll(host, "*", "wild"), ".", "-")
 	return fmt.Sprintf("r-%s-%d", h, port)
 }
+
+// Aliases are the host names that containers on the project's networks must resolve to the router, so that a service
+// calling its own public name (an issuer URL, say) reaches itself through the router. A wildcard cannot be aliased.
+func (r Registration) Aliases() []string {
+	h := r.Host
+	if h == "" {
+		h = r.Domain
+	}
+	if h == "" || strings.HasPrefix(h, "*") || !strings.Contains(h, ".") || !ValidHost(h) {
+		return nil
+	}
+	return []string{h}
+}

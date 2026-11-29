@@ -117,3 +117,20 @@ func TestHostPatternAndRuleID(t *testing.T) {
 		t.Fatal(RuleID("*.a.com", 443))
 	}
 }
+
+func TestAliases(t *testing.T) {
+	cases := []struct {
+		r    Registration
+		want int
+	}{
+		{Registration{Host: "app.example.com"}, 1},
+		{Registration{Host: "*.example.com"}, 0},
+		{Registration{Host: "localhost"}, 0},
+		{Registration{Domain: "feature-x.repo.localhost"}, 1},
+	}
+	for _, c := range cases {
+		if got := len(c.r.Aliases()); got != c.want {
+			t.Errorf("%+v: %d aliases, want %d", c.r, got, c.want)
+		}
+	}
+}

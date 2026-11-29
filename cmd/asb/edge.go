@@ -77,7 +77,7 @@ func syncEdge(t *target) error {
 	}
 	dir := t.edgeDir() + "/dynamic"
 	var keep []string
-	want := map[string]bool{}
+	aliases := map[string]map[string]bool{}
 	for _, r := range regs {
 		if err := r.Valid(); err != nil {
 			fmt.Fprintf(os.Stderr, "asb: skipping %s: %v\n", r.Key(), err)
@@ -89,7 +89,12 @@ func syncEdge(t *target) error {
 		}
 		keep = append(keep, name)
 		for _, n := range r.Networks {
-			want[n] = true
+			if aliases[n] == nil {
+				aliases[n] = map[string]bool{}
+			}
+			for _, a := range r.Aliases() {
+				aliases[n][a] = true
+			}
 		}
 	}
 	httpP, httpsP := t.edgePorts()
@@ -109,24 +114,81 @@ for f in "$E"/dynamic/*.yaml; do
   case "$KEEP" in *" $(basename "$f") "*) ;; *) rm -f "$f";; esac
 done
 `, t.edgeDir(), httpP, httpsP, edgeImage, strings.Join(keep, " "))
+	// Which networks the router joins, and with which aliases, is decided here from what it is attached to now.
+	b.WriteString("true\n")
+	if out, err := t.Exec(b.String()); err != nil {
+		return fmt.Errorf("syncing the edge router: %w\n%s", err, tailLines(out, 20))
+	}
+	return t.syncEdgeNetworks(aliases)
+}
+
+// syncEdgeNetworks attaches the router to exactly the wanted networks with the wanted aliases. An alias can only be
+// set when a network is joined, so a network whose aliases changed is left and joined again.
+func (t *target) syncEdgeNetworks(want map[string]map[string]bool) error {
+	out, err := t.Exec(t.pre() + `docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}|{{range $v.Aliases}}{{.}},{{end}}{{"\n"}}{{end}}' asb-edge`)
+	if err != nil {
+		return fmt.Errorf("inspecting the edge router: %w\n%s", err, tailLines(out, 10))
+	}
+	have := map[string]map[string]bool{}
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.SplitN(l, "|", 2)
+		if len(f) != 2 || f[0] == "" {
+			continue
+		}
+		have[f[0]] = map[string]bool{}
+		for _, a := range strings.Split(f[1], ",") {
+			if strings.Contains(a, ".") { // ours always have a dot; docker's own (container id, name) never do
+				have[f[0]][a] = true
+			}
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString(t.pre())
+	for n := range have {
+		switch n {
+		case "bridge", "host", "none":
+			continue
+		}
+		if w, ok := want[n]; !ok || !sameSet(w, have[n]) {
+			fmt.Fprintf(&sb, "docker network disconnect %s asb-edge >/dev/null 2>&1 || true\n", shq(n))
+			delete(have, n)
+		}
+	}
 	var nets []string
 	for n := range want {
 		nets = append(nets, n)
 	}
 	sort.Strings(nets)
-	fmt.Fprintf(&b, `WANT=" %s "
-for n in $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' asb-edge); do
-  case "$n" in bridge|host|none) continue;; esac
-  case "$WANT" in *" $n "*) ;; *) docker network disconnect "$n" asb-edge >/dev/null 2>&1 || true;; esac
-done
-for n in %s; do
-  docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' asb-edge | grep -qw -- "$n" || docker network connect "$n" asb-edge >/dev/null 2>&1 || true
-done
-`, strings.Join(nets, " "), strings.Join(nets, " "))
-	if out, err := t.Exec(b.String()); err != nil {
-		return fmt.Errorf("syncing the edge router: %w\n%s", err, tailLines(out, 20))
+	for _, n := range nets {
+		if _, ok := have[n]; ok {
+			continue
+		}
+		var al []string
+		for a := range want[n] {
+			al = append(al, "--alias "+shq(a))
+		}
+		sort.Strings(al)
+		fmt.Fprintf(&sb, "docker network connect %s %s asb-edge >/dev/null 2>&1 || true\n", strings.Join(al, " "), shq(n))
+	}
+	if sb.Len() == len(t.pre()) {
+		return nil
+	}
+	if out, err := t.Exec(sb.String()); err != nil {
+		return fmt.Errorf("attaching the edge router to networks: %w\n%s", err, tailLines(out, 20))
 	}
 	return nil
+}
+
+func sameSet(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if !b[k] {
+			return false
+		}
+	}
+	return true
 }
 
 // syncWtEnv makes the helper that points docker compose at the worktree of the current directory available. In a VM
