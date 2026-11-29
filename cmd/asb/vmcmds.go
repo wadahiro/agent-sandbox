@@ -147,6 +147,7 @@ func cmdUp(args []string) error {
 	default:
 		return fmt.Errorf("the VM is in state %q", st)
 	}
+	restorePublished(spec)
 	fmt.Printf("VM %q is running (proxy ports %d-%d on 127.0.0.1).\n  asb shell %s\n  asb doctor %s\n", name, spec.Ports.Explicit, spec.Ports.Login, name, name)
 	return nil
 }

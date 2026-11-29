@@ -101,3 +101,31 @@ func Pipe(instance string, stdin []byte, argv ...string) (string, error) {
 	}
 	return out.String(), nil
 }
+
+// SSHConfig is the path of the ssh configuration Lima writes for a running instance. Its ControlMaster socket lets
+// a forward be added to or removed from the live connection ("ssh -O forward|cancel"), without restarting the VM.
+func SSHConfig(instance string) string {
+	dir := os.Getenv("LIMA_HOME")
+	if dir == "" {
+		h, _ := os.UserHomeDir()
+		dir = h + "/.lima"
+	}
+	return dir + "/" + instance + "/ssh.config"
+}
+
+// Forward adds (or, with cancel, removes) a local forward on the live ssh connection of the instance:
+// 127.0.0.1:host on the Mac to 127.0.0.1:guest in the VM.
+func Forward(instance string, host, guest int, cancel bool) error {
+	op := "forward"
+	if cancel {
+		op = "cancel"
+	}
+	spec := fmt.Sprintf("127.0.0.1:%d:127.0.0.1:%d", host, guest)
+	cmd := exec.Command("ssh", "-F", SSHConfig(instance), "-O", op, "-L", spec, "lima-"+instance)
+	var buf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &buf, &buf
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("ssh -O %s -L %s: %w\n%s", op, spec, err, strings.TrimSpace(buf.String()))
+	}
+	return nil
+}

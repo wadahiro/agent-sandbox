@@ -87,6 +87,9 @@ type Spec struct {
 	Ports       Ports     `json:"ports"`
 	Mounts      []Mount   `json:"mounts"`
 	Forwards    []Forward `json:"forwards"`
+	// Published are the forwards added to a running VM with "asb port publish". They need no VM restart and are
+	// re-applied by "asb up". Host ports are always >= 1024 and listen on 127.0.0.1.
+	Published []Forward `json:"published,omitempty"`
 	Autonomy    string    `json:"autonomy,omitempty"` // default for asb run: ask, edits, allowlist, auto or full
 	Allow       []string  `json:"allow"`              // extra allow-list entries (host regex, optional ":port,port")
 	// Agents records what was installed and logged in. LoginWindow names the agent whose login window is open
@@ -490,7 +493,7 @@ func CheckForwardsFree(s Spec) error {
 			if o.Name == s.Name {
 				continue
 			}
-			for _, of := range o.Forwards {
+			for _, of := range append(append([]Forward{}, o.Forwards...), o.Published...) {
 				if of.Host == f.Host {
 					return fmt.Errorf("host port %d is already forwarded by the VM %q; only one VM can own a host port", f.Host, o.Name)
 				}
@@ -501,6 +504,25 @@ func CheckForwardsFree(s Spec) error {
 		}
 	}
 	return nil
+}
+
+// HostPortFree reports whether nothing on the host listens on the port.
+func HostPortFree(port int) bool { return hostPortFree(port) }
+
+// HostPortOwner returns the asb VM (other than self) that forwards the host port, or "".
+func HostPortOwner(self string, port int) string {
+	others, _ := List()
+	for _, o := range others {
+		if o.Name == self {
+			continue
+		}
+		for _, f := range append(append([]Forward{}, o.Forwards...), o.Published...) {
+			if f.Host == port {
+				return o.Name
+			}
+		}
+	}
+	return ""
 }
 
 // hostPortFree reports whether nothing listens on the port. On macOS a wildcard bind succeeds even when another
