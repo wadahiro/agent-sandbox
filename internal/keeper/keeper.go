@@ -164,13 +164,18 @@ func CodexDummy(realAuth []byte) (dummyAuth []byte, dummyAccess, realAccess stri
 
 // CodexSecrets lists the strings of the real Codex auth.json that must never be found inside a VM.
 func CodexSecrets(realAuth []byte) []string {
-	var d map[string]map[string]any
+	// The top level mixes objects and strings (for example "last_refresh"), so decode loosely.
+	var d map[string]any
 	if json.Unmarshal(realAuth, &d) != nil {
 		return nil
 	}
+	tokens, _ := d["tokens"].(map[string]any)
 	var out []string
+	if k, _ := d["OPENAI_API_KEY"].(string); k != "" {
+		out = append(out, k)
+	}
 	for _, k := range []string{"access_token", "refresh_token", "id_token"} {
-		if s, _ := d["tokens"][k].(string); s != "" {
+		if s, _ := tokens[k].(string); s != "" {
 			out = append(out, s)
 			if p := strings.Split(s, "."); len(p) == 3 { // the signature alone is also unique to the real token
 				out = append(out, p[2])

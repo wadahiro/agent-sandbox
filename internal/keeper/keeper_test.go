@@ -59,7 +59,7 @@ func TestClaudeDummyRejectsBadInput(t *testing.T) {
 
 func TestCodexDummy(t *testing.T) {
 	access, id := fakeJWT(map[string]any{"scp": []string{"x"}}), fakeJWT(map[string]any{"email": "a@example.test"})
-	real, _ := json.Marshal(map[string]any{"auth_mode": "chatgpt", "OPENAI_API_KEY": nil,
+	real, _ := json.Marshal(map[string]any{"auth_mode": "chatgpt", "OPENAI_API_KEY": nil, "last_refresh": "2026-11-29T00:00:00Z",
 		"tokens": map[string]any{"access_token": access, "id_token": id, "refresh_token": "REAL-REFRESH", "account_id": "acct-1"}})
 	out, dummyAccess, realAccess, err := CodexDummy(real)
 	if err != nil {
@@ -68,7 +68,11 @@ func TestCodexDummy(t *testing.T) {
 	if realAccess != access {
 		t.Error("the real access token must be returned for the proxy")
 	}
-	for _, secret := range CodexSecrets(real) {
+	secrets := CodexSecrets(real)
+	if len(secrets) < 3 {
+		t.Fatalf("the real auth.json (with a string field at the top level) must yield its secrets, got %d", len(secrets))
+	}
+	for _, secret := range secrets {
 		if bytes.Contains(out, []byte(secret)) {
 			t.Fatalf("the dummy auth.json contains the real secret %q", secret)
 		}
@@ -83,9 +87,9 @@ func TestCodexDummy(t *testing.T) {
 	if time.Until(time.Unix(int64(claims["exp"].(float64)), 0)) < 300*24*time.Hour {
 		t.Error("the dummy JWT must expire far in the future")
 	}
-	var d map[string]map[string]any
+	var d map[string]any
 	json.Unmarshal(out, &d)
-	if d["tokens"]["account_id"] != "acct-1" {
+	if tk, _ := d["tokens"].(map[string]any); tk["account_id"] != "acct-1" {
 		t.Error("non-secret fields must be kept")
 	}
 	if _, _, _, err := CodexDummy([]byte(`{"tokens":{}}`)); err == nil {
