@@ -194,3 +194,20 @@ func ComposeFiles(configured []string, exists func(string) bool) []string {
 	}
 	return nil
 }
+
+var safeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+
+// SafeName reports whether s is fit to be used as a container, network or project name in generated configuration.
+// Names that come back from docker may have been chosen by whatever runs in the sandbox, so they are checked before
+// they reach a YAML file or a shell command.
+func SafeName(s string) bool { return safeName.MatchString(s) }
+
+// Valid reports whether every name in the registration is safe to render.
+func (r Registration) Valid() error {
+	for _, n := range append([]string{r.Project, r.Container}, r.Networks...) {
+		if !SafeName(n) {
+			return fmt.Errorf("unsafe name %q", n)
+		}
+	}
+	return nil
+}

@@ -511,7 +511,7 @@ func cmdRun(args []string) error {
 			}
 		}
 	}
-	if err := syncWtEnv(spec.Instance()); err != nil {
+	if err := (&target{spec: &spec}).syncWtEnv(); err != nil {
 		return err
 	}
 	if agent == "claude" {
