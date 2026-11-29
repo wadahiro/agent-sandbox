@@ -15,7 +15,8 @@ git repository, the current directory). Do not mix several repositories in one n
    - `updated`: current date and time with timezone
 2. Choose the file: `<root>/.asb/handoff/<branch with "/" replaced by "-">.md`.
    If the directory cannot be written, use `$HOME/.asb/handoff/<repo>-<8 hex chars of a hash of the path>-<branch>.md`.
-   Make sure `.asb/` is listed in `<root>/.git/info/exclude` (append it if not; never edit tracked files for this).
+   Make sure `/.asb/handoff/` is listed in the file printed by `git rev-parse --path-format=absolute --git-path info/exclude`
+   (append it if not; never edit tracked files for this). Do not exclude the whole `.asb/` directory: other files in it are meant to be committed.
 3. Start the file with the metadata as a short YAML block, then these sections, each brief:
    - Goal
    - Current state (what works, what is half done, uncommitted changes)
