@@ -13,8 +13,11 @@ func TestAutonomyClaude(t *testing.T) {
 		t.Fatalf("full: %q", a)
 	}
 	a := autonomyArgsClaude("allowlist", nil)
-	if len(a) != 4 || a[1] != "dontAsk" || a[2] != "--allowedTools" || !strings.Contains(a[3], "Bash(asb-logged:*)") {
+	if len(a) != 4 || a[1] != "dontAsk" || a[2] != "--allowedTools" || !strings.Contains(a[3], "Bash(asb-logged -- mvn:*)") {
 		t.Fatalf("allowlist: %v", a)
+	}
+	if strings.Contains(a[3], "Bash(asb-logged:*)") || strings.Contains(a[3], "Bash(mise:*)") {
+		t.Fatalf("wrappers must not be allowed as a whole: %q", a[3])
 	}
 	if strings.Contains(a[3], "git push") || strings.Contains(a[3], "curl") {
 		t.Fatalf("allowlist must not allow push or curl: %q", a[3])

@@ -648,10 +648,10 @@ func autonomyArgsClaude(level string, user []string) []string {
 	case "edits":
 		return []string{"--permission-mode", "acceptEdits"}
 	case "allowlist":
-		return []string{"--permission-mode", "dontAsk", "--allowedTools",
-			"Read Edit Write Glob Grep Bash(asb-logged:*) Bash(mise:*) Bash(ast-grep:*) Bash(rg:*) Bash(fd:*) Bash(jq:*) " +
-				"Bash(git add:*) Bash(git commit:*) Bash(git status:*) Bash(git diff:*) Bash(git log:*) Bash(git show:*) " +
-				"Bash(docker:*) Bash(ls:*) Bash(cat:*) Bash(head:*) Bash(tail:*) Bash(sed:*) Bash(wc:*) Bash(mkdir:*) Bash(tree:*)"}
+		return []string{"--permission-mode", "dontAsk", "--allowedTools", loggedAllow() + " " +
+			"Read Edit Write Glob Grep Bash(mise install:*) Bash(mise ls:*) Bash(mise run:*) Bash(ast-grep:*) Bash(rg:*) Bash(fd:*) Bash(jq:*) " +
+			"Bash(git add:*) Bash(git commit:*) Bash(git status:*) Bash(git diff:*) Bash(git log:*) Bash(git show:*) " +
+			"Bash(docker:*) Bash(ls:*) Bash(cat:*) Bash(head:*) Bash(tail:*) Bash(sed:*) Bash(wc:*) Bash(mkdir:*) Bash(tree:*)"}
 	case "full":
 		return []string{"--permission-mode", "bypassPermissions"}
 	}
@@ -671,4 +671,19 @@ func autonomyArgsCodex(level string, user []string) []string {
 		return []string{"--dangerously-bypass-approvals-and-sandbox"}
 	}
 	return nil
+}
+
+// loggedTools are the build and test commands the noisy-command hook sends through asb-logged. They are allowed in
+// that wrapped form only: allowing "asb-logged" itself would let any command, including one a deny rule names, pass.
+var loggedTools = []string{"mvn", "mvnw", "./mvnw", "gradle", "gradlew", "./gradlew", "npm test", "npm run", "npm ci",
+	"npm install", "pnpm test", "pnpm run", "pnpm install", "pnpm build", "yarn test", "yarn build", "yarn install",
+	"pytest", "python -m pytest", "python3 -m pytest", "go test", "go build", "go vet", "cargo test", "cargo build",
+	"cargo clippy", "docker build", "docker compose build", "make", "ctest", "dotnet test", "dotnet build"}
+
+func loggedAllow() string {
+	var b []string
+	for _, t := range loggedTools {
+		b = append(b, "Bash(asb-logged -- "+t+":*)")
+	}
+	return strings.Join(b, " ")
 }
