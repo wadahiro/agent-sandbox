@@ -147,7 +147,7 @@ func unpublishPort(spec *vm.Spec, f vm.Forward) error {
 	if err := spec.Save(); err != nil {
 		return err
 	}
-	fmt.Printf("unpublished 127.0.0.1:%d\n", p.Host)
+	fmt.Printf("unpublished %s:%d\n", p.HostIP(), p.Host)
 	return nil
 }
 
