@@ -10,6 +10,7 @@ refuse() { # refuse <name> <command...>: PASS when the command FAILS (the thing 
   local n=$1; shift; if "$@" >/dev/null 2>&1; then bad "$n" "succeeded but must be blocked"; else ok "$n"; fi
 }
 
+check "the bootstrap finished (packages and Docker are installed)" test -e /var/lib/asb-bootstrapped
 refuse "sudo is denied" sudo -n true
 refuse "user is not in a privileged group" bash -c 'id -nG | tr " " "\n" | grep -qxE "sudo|admin|docker|root|lxd"'
 refuse "no proxy environment variables (transparent mode needs none)" bash -c 'env | grep -qiE "^(http|https|all)_proxy="'

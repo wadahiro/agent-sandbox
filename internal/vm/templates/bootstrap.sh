@@ -1,9 +1,12 @@
 #!/bin/bash
-# asb: base packages and rootless-capable Docker (runs as root; root is exempt from the egress rules).
+# asb: base packages and rootless-capable Docker (runs as root, through the asb proxy: see "asb-egress bootstrap").
 set -eux -o pipefail
-# Runs once. Later boots have the egress rules in place before this step, and root name resolution would fail.
+# Runs once. Later boots have the final egress rules in place before this step, which would not let it through.
 [ -e /var/lib/asb-bootstrapped ] && exit 0
 export DEBIAN_FRONTEND=noninteractive
+# Root's own logs are unreadable for the VM user; asb up shows the end of this one when the bootstrap fails.
+install -m 0644 /dev/null /var/log/asb-bootstrap.log
+exec > >(tee -a /var/log/asb-bootstrap.log) 2>&1
 apt-get update -qq
 apt-get install -y -qq ca-certificates curl git bubblewrap uidmap dbus-user-session dnsutils netcat-openbsd \
   ripgrep fd-find jq tree >/dev/null

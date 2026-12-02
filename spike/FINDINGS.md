@@ -160,7 +160,8 @@ The sandbox VM's client holds only the dummy token (expiry +1 year), so it is un
 - Root's name resolution goes through systemd-resolved, which runs as a non-root user and is therefore subject to the allow-list DNS.
   Package installation as root (`apt`, `get.docker.com`) fails once the egress rules are active. On the first boot the rules are
   applied only after the bootstrap step (the unit is enabled earlier, so every later boot applies them before any user process exists),
-  and the bootstrap step is skipped on later boots by a marker file.
+  and the bootstrap step is skipped on later boots by a marker file. (Superseded: the first boot now applies the rules in bootstrap mode, without
+  the root exemption, and the installation hosts are allowed for that start only; see docs/DESIGN.md. A network that rewrites TLS broke the open variant.)
 - A refused TCP connection is reported immediately by `nc`, but bash's `/dev/tcp` takes about a second even when the connection is refused.
   Probes use `nc`.
 - In transparent mode a TCP connect to any IP on 443 or 53 succeeds by design (it reaches the host proxy), so a successful connect is not a leak.

@@ -12,9 +12,11 @@ visudo -cf /etc/sudoers.d/99-asb-deny >/dev/null
 rm -f /etc/sudoers.d/90-cloud-init-users
 
 # 2) egress: the rules are applied by a unit that runs before networking and before any user session starts.
-#    It is only ENABLED here. On the first boot the rules are applied after the bootstrap step (root name resolution
-#    goes through systemd-resolved, which is subject to the allow-list DNS, so installing packages needs the VM open).
-#    From the second boot on, the unit applies them at boot, before any user process exists.
+#    It is only ENABLED here. On the first boot (no bootstrap marker yet) the next provision step applies them in
+#    "bootstrap" mode, without the root exemption: the installation of packages and Docker then goes through the asb
+#    proxy like everything else, and only the hosts of the bootstrap window are reachable. After the bootstrap the
+#    final rules (root exempt) are applied. From the second boot on, the unit applies those at boot, before any user
+#    process exists.
 if ! command -v iptables >/dev/null 2>&1; then
   apt-get update -qq
   apt-get install -y -qq iptables >/dev/null

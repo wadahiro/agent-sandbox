@@ -47,8 +47,11 @@ The target machines are Apple Silicon and Intel Macs. It should also be usable b
   `asb proxy` daemon, then creates and starts the Lima instance `asb-<name>`. The Lima definition is generated in full (no Lima template).
 - Every VM gets its own port range (19100 + 10 * slot): explicit proxy, transparent TLS, transparent HTTP, DNS, and one reserved for the login window.
   The VM is identified by the port it talks to. The proxy adds, removes and restarts profiles on SIGHUP without touching the other VMs' connections.
-- Provision order (all but the last run as root): sudo deny + egress unit installed (enabled, not applied) -> bootstrap once (packages, Docker, sysctl) ->
-  apply the egress rules -> rootless Docker setup as the user. From the second boot on `asb-egress.service` applies the rules before networking
+- Provision order (all but the last run as root): sudo deny + egress unit installed (enabled, not applied) -> until the bootstrap has finished once:
+  egress rules in bootstrap mode (no root exemption, so even root goes through the asb proxy and its upstream proxy) -> bootstrap once (packages, Docker, sysctl;
+  logged to /var/log/asb-bootstrap.log) -> final egress rules (root exempt) -> rootless Docker setup as the user. The proxy profile allows the installation hosts
+  (`BootstrapAllow`: the Ubuntu archives on port 80, get.docker.com and download.docker.com on 443) only while `asb up` starts a VM whose bootstrap is pending,
+  and closes them afterwards whether or not it worked; if the marker file is missing it prints the end of the log and the names the proxy refused. From the second boot on `asb-egress.service` applies the rules before networking
   and before any user session; the default policy is DROP before any rule is touched, so a partial failure stays closed.
 - sudo is denied for every user except root through a persistent sudoers file that sorts after cloud-init's (Lima runs the user-mode provision as root through `sudo -u`).
 - Forwarded ports: none unless declared (`-forward guest:host`); a final rule ignores every other guest port. The Docker socket is not forwarded.

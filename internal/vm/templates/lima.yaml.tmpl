@@ -38,6 +38,11 @@ provision:
 {{indent 4 .Lockdown}}
 - mode: system
   script: |
+    #!/bin/bash
+    # asb: until the bootstrap has finished, even root goes through the asb proxy
+    [ -e /var/lib/asb-bootstrapped ] || /usr/local/sbin/asb-egress bootstrap
+- mode: system
+  script: |
 {{indent 4 .Bootstrap}}
 - mode: system
   script: |

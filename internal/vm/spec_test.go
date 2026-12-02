@@ -3,10 +3,12 @@ package vm
 import (
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/wadahiro/agent-sandbox/internal/proxy"
 	"gopkg.in/yaml.v3"
 )
 
@@ -65,7 +67,7 @@ func TestLimaYAMLIsValidAndLocksTheVMDown(t *testing.T) {
 		t.Errorf("vmType = %v", m["vmType"])
 	}
 	prov := m["provision"].([]any)
-	if len(prov) != 4 {
+	if len(prov) != 5 {
 		t.Fatalf("provision entries = %d", len(prov))
 	}
 	lock := prov[0].(map[string]any)
@@ -87,15 +89,18 @@ func TestLimaYAMLIsValidAndLocksTheVMDown(t *testing.T) {
 		t.Error("the default policy must become DROP before the chains are flushed")
 	}
 	if strings.Contains(script, "\n/usr/local/sbin/asb-egress\n") {
-		t.Error("the lockdown step must only enable the egress unit; the rules are applied after the bootstrap step")
+		t.Error("the lockdown step must only enable the egress unit; the rules are applied by the steps after it")
 	}
-	if !strings.Contains(prov[1].(map[string]any)["script"].(string), "/var/lib/asb-bootstrapped") {
+	if e := prov[1].(map[string]any)["script"].(string); !strings.Contains(e, "asb-egress bootstrap") || !strings.Contains(e, "/var/lib/asb-bootstrapped") {
+		t.Error("before the bootstrap, and only until it has finished once, the rules apply in bootstrap mode")
+	}
+	if !strings.Contains(prov[2].(map[string]any)["script"].(string), "/var/lib/asb-bootstrapped") {
 		t.Error("the bootstrap must run only once")
 	}
-	if !strings.Contains(prov[2].(map[string]any)["script"].(string), "/usr/local/sbin/asb-egress") {
-		t.Error("the egress rules must be applied right after the bootstrap")
+	if !strings.Contains(prov[3].(map[string]any)["script"].(string), "/usr/local/sbin/asb-egress") {
+		t.Error("the final egress rules must be applied right after the bootstrap")
 	}
-	if prov[3].(map[string]any)["mode"] != "user" {
+	if prov[4].(map[string]any)["mode"] != "user" {
 		t.Error("rootless Docker setup must run as the user")
 	}
 	if strings.Contains(string(y), "template:") || strings.Contains(string(y), "guestSocket") {
@@ -368,5 +373,96 @@ func TestAllowPresetsParse(t *testing.T) {
 				t.Errorf("preset %s: %v", name, err)
 			}
 		}
+	}
+}
+
+// runEgress runs the rendered egress script with fake iptables binaries and returns the rules it would have set.
+func runEgress(t *testing.T, args ...string) string {
+	t.Helper()
+	script, err := render("egress.sh.tmpl", baseSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	log := filepath.Join(dir, "rules")
+	for _, cmd := range []string{"iptables", "ip6tables"} {
+		fake := "#!/bin/sh\necho \"" + cmd + " $*\" >> " + log + "\n"
+		if err := os.WriteFile(filepath.Join(dir, cmd), []byte(fake), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sh := filepath.Join(dir, "egress.sh")
+	if err := os.WriteFile(sh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", append([]string{sh}, args...)...)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("egress script failed: %v\n%s", err, out)
+	}
+	b, _ := os.ReadFile(log)
+	return string(b)
+}
+
+func TestEgressScriptExemptsRootExceptInBootstrapMode(t *testing.T) {
+	final := runEgress(t)
+	if n := strings.Count(final, "--uid-owner 0"); n != 3 {
+		t.Errorf("final rules must exempt root in the nat table, the filter table and for IPv6 (got %d):\n%s", n, final)
+	}
+	boot := runEgress(t, "bootstrap")
+	if strings.Contains(boot, "--uid-owner 0") {
+		t.Errorf("bootstrap mode must not exempt root anywhere:\n%s", boot)
+	}
+	for _, want := range []string{"-P OUTPUT DROP", "--to-destination 192.168.5.2:19121", "-j REJECT"} {
+		if !strings.Contains(boot, want) {
+			t.Errorf("bootstrap mode must still lock the VM down, missing %q", want)
+		}
+	}
+}
+
+func TestBootstrapHostsAreInTheProfileOnlyWhileTheWindowIsOpen(t *testing.T) {
+	s := baseSpec()
+	has := func(pc proxy.ProfileConfig, host string, port int) bool {
+		for _, a := range pc.Allow {
+			if a.Host == host {
+				for _, p := range a.Ports {
+					if p == port {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	closed, err := s.Profile()
+	if err != nil || has(closed, `^archive\.ubuntu\.com$`, 80) || has(closed, `^get\.docker\.com$`, 443) {
+		t.Fatalf("a normal profile must not allow the installation hosts (%v)", err)
+	}
+	s.BootstrapOpen = true
+	open, err := s.Profile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, port := range map[string]int{`^archive\.ubuntu\.com$`: 80, `^security\.ubuntu\.com$`: 80, `^ports\.ubuntu\.com$`: 80, `^get\.docker\.com$`: 443, `^download\.docker.com$`: 443} {
+		if host == `^download\.docker.com$` {
+			host = `^download\.docker\.com$`
+		}
+		if !has(open, host, port) {
+			t.Errorf("the open window must allow %s:%d", host, port)
+		}
+	}
+	if has(open, `^archive\.ubuntu\.com$`, 443) {
+		t.Error("the Ubuntu archives are plain HTTP; 443 stays closed")
+	}
+}
+
+func TestANewVMStartsWithAPendingBootstrap(t *testing.T) {
+	_, dir := projectEnv(t, "")
+	p, err := LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := p.NewSpec(0); !s.BootstrapPending || s.BootstrapOpen {
+		t.Errorf("pending=%v open=%v", s.BootstrapPending, s.BootstrapOpen)
 	}
 }

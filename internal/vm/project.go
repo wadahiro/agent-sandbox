@@ -242,7 +242,7 @@ func OtherVMOfProject(name, dir string) (Spec, bool) {
 
 // NewSpec builds the persisted description of a VM that does not exist yet.
 func (p Project) NewSpec(slot int) Spec {
-	s := Spec{Slot: slot, HostGateway: DefaultGateway, Ports: PortsFor(slot), ProjectDir: p.Dir}
+	s := Spec{Slot: slot, HostGateway: DefaultGateway, Ports: PortsFor(slot), ProjectDir: p.Dir, BootstrapPending: true}
 	s.Apply(p.Declared)
 	s.DiskGiB = p.DiskGiB
 	return s

@@ -100,7 +100,12 @@ type Spec struct {
 	// (the proxy profile is then the permissive login profile); anything non-empty and found later is stale.
 	Agents      map[string]AgentState `json:"agents,omitempty"`
 	LoginWindow string                `json:"login_window,omitempty"`
-	CreatedAt   time.Time             `json:"created_at"`
+	// BootstrapPending is true from the creation of the VM until its first-boot installation (packages, Docker) has
+	// been seen to finish. BootstrapOpen records that the hosts of BootstrapAllow are in the proxy profile right now;
+	// asb up closes it again whether or not the installation succeeded, and also if asb was killed in between.
+	BootstrapPending bool      `json:"bootstrap_pending,omitempty"`
+	BootstrapOpen    bool      `json:"bootstrap_open,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // AgentState is what asb knows about one agent in a VM.
@@ -321,6 +326,16 @@ var BaseAllow = []proxy.AllowConfig{
 	{Host: `^production\.cloudfront\.docker\.com$`, Ports: []int{443}},
 }
 
+// BootstrapAllow is what the first-boot installation needs, and only while BootstrapOpen is set: the Ubuntu archives
+// (plain HTTP; ports.ubuntu.com serves arm64) and the Docker installation script and repository.
+var BootstrapAllow = []proxy.AllowConfig{
+	{Host: `^archive\.ubuntu\.com$`, Ports: []int{80}},
+	{Host: `^security\.ubuntu\.com$`, Ports: []int{80}},
+	{Host: `^ports\.ubuntu\.com$`, Ports: []int{80}},
+	{Host: `^get\.docker\.com$`, Ports: []int{443}},
+	{Host: `^download\.docker\.com$`, Ports: []int{443}},
+}
+
 // AllowPresets are named groups of allow-list entries for common toolchains. They are expanded into the VM's own
 // allow list when it is created. SNI-only filtering cannot tell a harmless download from a request that carries data,
 // so a preset widens what a compromised agent could reach: pick only what the project needs.
@@ -428,6 +443,9 @@ func (s Spec) baseProfile() (proxy.ProfileConfig, error) {
 			return proxy.ProfileConfig{}, err
 		}
 		allow = append(allow, pa)
+	}
+	if s.BootstrapOpen {
+		allow = append(allow, BootstrapAllow...)
 	}
 	addr := func(p int) string { return fmt.Sprintf("127.0.0.1:%d", p) }
 	var up *proxy.UpstreamConfig

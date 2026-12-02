@@ -116,7 +116,8 @@ func cmdUp(args []string) error {
 			allow = append(allow, entries...)
 		}
 		spec = vm.Spec{Name: name, Slot: slot, VMType: *vmType, CPUs: *cpus, MemoryGiB: *mem, DiskGiB: *disk,
-			HostGateway: vm.DefaultGateway, Ports: vm.PortsFor(slot), Allow: allow, Autonomy: *autonomy, CreatedAt: time.Now()}
+			HostGateway: vm.DefaultGateway, Ports: vm.PortsFor(slot), Allow: allow, Autonomy: *autonomy, CreatedAt: time.Now(),
+			BootstrapPending: true}
 		for _, p := range rw {
 			real, err := vm.CheckMount(p)
 			if err != nil {
@@ -167,6 +168,12 @@ func cmdUp(args []string) error {
 		if err := healStaleLoginWindow(&spec); err != nil {
 			return err
 		}
+		if spec.BootstrapOpen { // asb was killed while the window was open: it opens only during a start below
+			spec.BootstrapOpen = false
+			if err := spec.Save(); err != nil {
+				return err
+			}
+		}
 	}
 	if err := applyProfile(spec); err != nil {
 		return fmt.Errorf("proxy: %w", err)
@@ -184,8 +191,22 @@ func cmdUp(args []string) error {
 		}
 		fallthrough
 	case "Stopped":
-		if err := lima.Start(spec.Instance()); err != nil {
-			return lima.ExplainStartError(err)
+		// Until the installation of packages and Docker has been seen to finish, its hosts are allowed for the length
+		// of this start, and only then.
+		began := time.Now()
+		if spec.BootstrapPending {
+			if err := setBootstrapWindow(&spec, true); err != nil {
+				return err
+			}
+		}
+		startErr := lima.Start(spec.Instance())
+		if spec.BootstrapPending {
+			if err := finishBootstrap(&spec, startErr == nil, began); err != nil && startErr == nil {
+				return err
+			}
+		}
+		if startErr != nil {
+			return lima.ExplainStartError(startErr)
 		}
 	case "Running":
 	default:

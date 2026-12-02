@@ -1,12 +1,16 @@
 #!/bin/sh
 # asb egress lockdown (generated). Fail closed: the default policy is DROP before any rule is touched.
 # Every user except root may only talk to the asb proxy on the host; ports 80, 443 and 53 are redirected to it.
+# "asb-egress bootstrap" (first boot only, while packages and Docker are installed) leaves root without an exemption
+# too, so that even the installation goes through the asb proxy and its upstream proxy, and nothing is ever open.
+ROOT_EXEMPT=1
+[ "${1:-}" = bootstrap ] && ROOT_EXEMPT=0
 GW={{.HostGateway}}
 iptables -P OUTPUT DROP
 ip6tables -P OUTPUT DROP
 set -e
 iptables -t nat -F OUTPUT
-iptables -t nat -A OUTPUT -m owner --uid-owner 0 -j RETURN
+if [ "$ROOT_EXEMPT" = 1 ]; then iptables -t nat -A OUTPUT -m owner --uid-owner 0 -j RETURN; fi
 iptables -t nat -A OUTPUT -d 127.0.0.0/8 -j RETURN
 iptables -t nat -A OUTPUT -p tcp --dport 443 -j DNAT --to-destination $GW:{{.Ports.TLS}}
 iptables -t nat -A OUTPUT -p tcp --dport 80  -j DNAT --to-destination $GW:{{.Ports.HTTP}}
@@ -20,10 +24,10 @@ for p in {{.Ports.Explicit}} {{.Ports.TLS}} {{.Ports.HTTP}} {{.Ports.Login}}; do
 done
 iptables -A OUTPUT -p tcp -d $GW --dport {{.Ports.DNS}} -j ACCEPT
 iptables -A OUTPUT -p udp -d $GW --dport {{.Ports.DNS}} -j ACCEPT
-iptables -A OUTPUT -m owner --uid-owner 0 -j ACCEPT
+if [ "$ROOT_EXEMPT" = 1 ]; then iptables -A OUTPUT -m owner --uid-owner 0 -j ACCEPT; fi
 iptables -A OUTPUT -j REJECT
 ip6tables -F OUTPUT
 ip6tables -A OUTPUT -o lo -j ACCEPT
 ip6tables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-ip6tables -A OUTPUT -m owner --uid-owner 0 -j ACCEPT
+if [ "$ROOT_EXEMPT" = 1 ]; then ip6tables -A OUTPUT -m owner --uid-owner 0 -j ACCEPT; fi
 ip6tables -A OUTPUT -j REJECT
