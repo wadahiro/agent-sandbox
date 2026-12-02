@@ -77,7 +77,10 @@ func (f Forward) ExposesLAN() bool { return f.HostIP() == "0.0.0.0" }
 
 // Spec is the persisted description of one VM (state.json).
 type Spec struct {
-	Name        string    `json:"name"`
+	Name string `json:"name"`
+	// ProjectDir is the host directory whose asb.yaml declares this VM ("" for a VM created with flags). It is never
+	// mounted into any VM: the agent must not be able to edit the file that decides what it can reach.
+	ProjectDir  string    `json:"project_dir,omitempty"`
 	Slot        int       `json:"slot"`
 	VMType      string    `json:"vm_type"` // "vz" (default) or "qemu"
 	CPUs        int       `json:"cpus"`
@@ -131,8 +134,15 @@ func ValidateName(n string) error {
 	return nil
 }
 
-// CheckMount rejects mounts that would expose asb's own state (CA key, real credentials) or the whole host.
-func CheckMount(path string) (string, error) {
+// within reports whether child is parent itself or lies below it.
+func within(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// CheckMount rejects mounts that would expose asb's own state (CA key, real credentials), the whole host, or the
+// project directory of any VM (its asb.yaml). protect lists project directories that are not recorded yet.
+func CheckMount(path string, protect ...string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", fmt.Errorf("mount path must be absolute: %s", path)
 	}
@@ -152,6 +162,22 @@ func CheckMount(path string) (string, error) {
 	}
 	if rel, err := filepath.Rel(real, root); err == nil && !strings.HasPrefix(rel, "..") {
 		return "", fmt.Errorf("refusing to mount %s: it contains asb's state directory (%s), which holds the CA key and credentials", path, root)
+	}
+	dirs := append([]string{}, protect...)
+	if all, err := List(); err == nil {
+		for _, o := range all {
+			if o.ProjectDir != "" {
+				dirs = append(dirs, o.ProjectDir)
+			}
+		}
+	}
+	for _, d := range dirs {
+		if r, err := filepath.EvalSymlinks(d); err == nil {
+			d = r
+		}
+		if within(real, d) {
+			return "", fmt.Errorf("refusing to mount %s: it contains the project directory %s, whose asb.yaml decides what the VM may reach", path, d)
+		}
 	}
 	if h, err := os.UserHomeDir(); err == nil {
 		if hr, err := filepath.EvalSymlinks(h); err == nil && hr == real {

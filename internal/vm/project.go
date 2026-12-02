@@ -1,0 +1,362 @@
+package vm
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// ProjectFile is the name of the file that declares a VM. It lives in a project directory that is never mounted.
+const ProjectFile = "asb.yaml"
+
+// ProjectConfig is asb.yaml as written. Memory and disk are in GiB; paths may start with ~ or be relative to the
+// project directory; forwards are "guest:host".
+type ProjectConfig struct {
+	Name         string   `yaml:"name"`
+	VMType       string   `yaml:"vm_type"`
+	CPUs         int      `yaml:"cpus"`
+	Memory       int      `yaml:"memory"`
+	Disk         int      `yaml:"disk"`
+	Mounts       []string `yaml:"mounts"`
+	MountsRO     []string `yaml:"mounts_ro"`
+	Allow        []string `yaml:"allow"`
+	AllowPresets []string `yaml:"allow_presets"`
+	Forwards     []string `yaml:"forwards"`
+	Autonomy     string   `yaml:"autonomy"`
+}
+
+// Declared is what asb.yaml asks for, resolved and validated. Runtime state (slot, ports, agents) is not part of it.
+type Declared struct {
+	Name      string
+	VMType    string
+	CPUs      int
+	MemoryGiB int
+	DiskGiB   int
+	Mounts    []Mount
+	Forwards  []Forward
+	Allow     []string
+	Autonomy  string
+}
+
+// Project is a loaded project directory.
+type Project struct {
+	Dir string
+	Declared
+}
+
+// LoadProject reads dir/asb.yaml. Unknown keys are errors, so that a misspelt "mounts_ro" cannot silently widen or
+// narrow what the VM gets.
+func LoadProject(dir string) (Project, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return Project{}, err
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return Project{}, fmt.Errorf("project directory: %w", err)
+	}
+	b, err := os.ReadFile(filepath.Join(real, ProjectFile))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return Project{}, fmt.Errorf("no %s in %s (give a VM name for the flag mode: asb up NAME ...)", ProjectFile, real)
+		}
+		return Project{}, err
+	}
+	var c ProjectConfig
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
+		return Project{}, fmt.Errorf("%s: %w", filepath.Join(real, ProjectFile), err)
+	}
+	d, err := c.resolve(real)
+	if err != nil {
+		return Project{}, fmt.Errorf("%s: %w", filepath.Join(real, ProjectFile), err)
+	}
+	return Project{Dir: real, Declared: d}, nil
+}
+
+func (c ProjectConfig) resolve(dir string) (Declared, error) {
+	d := Declared{Name: c.Name, VMType: c.VMType, CPUs: c.CPUs, MemoryGiB: c.Memory, DiskGiB: c.Disk, Autonomy: c.Autonomy}
+	if d.Name == "" {
+		d.Name = strings.ToLower(filepath.Base(dir))
+	}
+	if err := ValidateName(d.Name); err != nil {
+		return d, fmt.Errorf("%w (set name: in %s)", err, ProjectFile)
+	}
+	if d.VMType == "" {
+		d.VMType = "vz"
+	}
+	if d.CPUs == 0 {
+		d.CPUs = 2
+	}
+	if d.MemoryGiB == 0 {
+		d.MemoryGiB = 4
+	}
+	if d.DiskGiB == 0 {
+		d.DiskGiB = 40
+	}
+	if !ValidAutonomy(d.Autonomy) {
+		return d, fmt.Errorf("unknown autonomy %q (known: %s)", d.Autonomy, strings.Join(AutonomyLevels, ", "))
+	}
+	seen := map[string]bool{}
+	for _, group := range []struct {
+		paths    []string
+		writable bool
+	}{{c.Mounts, true}, {c.MountsRO, false}} {
+		for _, p := range group.paths {
+			real, err := CheckMount(expandPath(dir, p), dir)
+			if err != nil {
+				return d, err
+			}
+			if seen[real] {
+				return d, fmt.Errorf("mount %s is listed twice", real)
+			}
+			seen[real] = true
+			d.Mounts = append(d.Mounts, Mount{Path: real, Writable: group.writable})
+		}
+	}
+	if err := checkProjectDirNotMounted(d.Name, dir, d.Mounts); err != nil {
+		return d, err
+	}
+	for _, f := range c.Forwards {
+		fw, err := ParseForward(f)
+		if err != nil {
+			return d, err
+		}
+		d.Forwards = append(d.Forwards, fw)
+	}
+	d.Allow = append(d.Allow, c.Allow...)
+	for _, pr := range c.AllowPresets {
+		entries, ok := AllowPresets[pr]
+		if !ok {
+			return d, fmt.Errorf("unknown allow preset %q", pr)
+		}
+		d.Allow = append(d.Allow, entries...)
+	}
+	for _, a := range d.Allow {
+		if _, err := ParseAllow(a); err != nil {
+			return d, err
+		}
+	}
+	return d, nil
+}
+
+// expandPath resolves ~ and paths relative to the project directory, which CheckMount requires to be absolute.
+func expandPath(dir, p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(h, strings.TrimPrefix(p, "~"))
+		}
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(dir, p)
+	}
+	return filepath.Clean(p)
+}
+
+// ParseForward parses "guest:host".
+func ParseForward(s string) (Forward, error) {
+	g, h, ok := strings.Cut(s, ":")
+	gn, gerr := strconv.Atoi(g)
+	hn, herr := strconv.Atoi(h)
+	if !ok || gerr != nil || herr != nil {
+		return Forward{}, fmt.Errorf("forward %q: use guest:host", s)
+	}
+	return Forward{Guest: gn, Host: hn}, nil
+}
+
+// checkProjectDirNotMounted refuses a project directory that any VM can see through a mount: the VM's own declared
+// mounts and the stored mounts of every other VM.
+func checkProjectDirNotMounted(name, dir string, own []Mount) error {
+	mounts := append([]Mount{}, own...)
+	if all, err := List(); err == nil {
+		for _, o := range all {
+			if o.Name != name {
+				mounts = append(mounts, o.Mounts...)
+			}
+		}
+	}
+	for _, m := range mounts {
+		if within(m.Path, dir) {
+			return fmt.Errorf("the project directory %s is inside the mount %s, so the VM could edit %s", dir, m.Path, ProjectFile)
+		}
+	}
+	return nil
+}
+
+// OtherVMOfProject returns a VM other than name that is declared by the same project directory. Renaming a VM in
+// asb.yaml would otherwise create a second VM and leave the first one orphaned, with its disk and perhaps running.
+func OtherVMOfProject(name, dir string) (Spec, bool) {
+	all, err := List()
+	if err != nil {
+		return Spec{}, false
+	}
+	for _, o := range all {
+		if o.ProjectDir == dir && o.Name != name {
+			return o, true
+		}
+	}
+	return Spec{}, false
+}
+
+// NewSpec builds the persisted description of a VM that does not exist yet.
+func (p Project) NewSpec(slot int) Spec {
+	s := Spec{Slot: slot, HostGateway: DefaultGateway, Ports: PortsFor(slot), ProjectDir: p.Dir}
+	s.Apply(p.Declared)
+	s.DiskGiB = p.DiskGiB
+	return s
+}
+
+// Apply copies a declaration onto the spec and keeps the runtime state (slot, ports, agents, published forwards).
+func (s *Spec) Apply(d Declared) {
+	s.Name, s.VMType, s.CPUs, s.MemoryGiB = d.Name, d.VMType, d.CPUs, d.MemoryGiB
+	s.Mounts, s.Forwards, s.Allow, s.Autonomy = d.Mounts, d.Forwards, d.Allow, d.Autonomy
+}
+
+// Change says how much of a running VM an edit of asb.yaml touches.
+type Change int
+
+const (
+	Unchanged   Change = iota
+	ProfileOnly        // allow list or autonomy: the proxy reloads, the VM keeps running
+	Restart            // mounts, forwards, CPUs, memory: Lima applies them at start
+	Recreate           // VM type, disk: only a new VM has them
+)
+
+// Plan is the verdict of PlanFor and the reasons for it.
+type Plan struct {
+	Change  Change
+	Reasons []string
+}
+
+// PlanFor compares the stored VM with what asb.yaml declares now.
+func PlanFor(stored Spec, d Declared) Plan {
+	var p Plan
+	raise := func(c Change, why string) {
+		if c > p.Change {
+			p.Change = c
+		}
+		p.Reasons = append(p.Reasons, why)
+	}
+	if stored.EffectiveVMType() != d.VMType {
+		raise(Recreate, fmt.Sprintf("vm_type %s -> %s", stored.EffectiveVMType(), d.VMType))
+	}
+	if stored.DiskGiB != d.DiskGiB {
+		raise(Recreate, fmt.Sprintf("disk %dGiB -> %dGiB", stored.DiskGiB, d.DiskGiB))
+	}
+	if stored.CPUs != d.CPUs {
+		raise(Restart, fmt.Sprintf("cpus %d -> %d", stored.CPUs, d.CPUs))
+	}
+	if stored.MemoryGiB != d.MemoryGiB {
+		raise(Restart, fmt.Sprintf("memory %dGiB -> %dGiB", stored.MemoryGiB, d.MemoryGiB))
+	}
+	if !sameSet(mountKeys(stored.Mounts), mountKeys(d.Mounts)) {
+		raise(Restart, "mounts changed")
+	}
+	if !sameSet(forwardKeys(stored.Forwards), forwardKeys(d.Forwards)) {
+		raise(Restart, "forwards changed")
+	}
+	if !sameSet(stored.Allow, d.Allow) {
+		raise(ProfileOnly, "allow list changed")
+	}
+	if stored.Autonomy != d.Autonomy {
+		raise(ProfileOnly, "autonomy changed")
+	}
+	return p
+}
+
+func mountKeys(ms []Mount) []string {
+	var k []string
+	for _, m := range ms {
+		k = append(k, fmt.Sprintf("%s|%t", m.Path, m.Writable))
+	}
+	return k
+}
+
+func forwardKeys(fs []Forward) []string {
+	var k []string
+	for _, f := range fs {
+		k = append(k, fmt.Sprintf("%d:%d", f.Guest, f.Host))
+	}
+	return k
+}
+
+func sameSet(a, b []string) bool {
+	a, b = append([]string{}, a...), append([]string{}, b...)
+	sort.Strings(a)
+	sort.Strings(b)
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// NewForwards returns the forwards of d that the stored VM does not have yet.
+func NewForwards(stored Spec, d Declared) []Forward {
+	have := map[string]bool{}
+	for _, k := range forwardKeys(stored.Forwards) {
+		have[k] = true
+	}
+	var out []Forward
+	for _, f := range d.Forwards {
+		if !have[fmt.Sprintf("%d:%d", f.Guest, f.Host)] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// LimaEditArgs are the "limactl edit" arguments that bring an existing instance in line with the spec. Lima runs an
+// instance from its own copy of the definition, so rendering asb's copy again would change nothing. Only the settings
+// asb.yaml controls are set; the provision scripts that lock the VM down are left alone.
+func (s Spec) LimaEditArgs() ([]string, error) {
+	type lmount struct {
+		Location   string `json:"location"`
+		MountPoint string `json:"mountPoint"`
+		Writable   bool   `json:"writable"`
+	}
+	mounts := []lmount{}
+	for _, m := range s.Mounts {
+		mounts = append(mounts, lmount{m.Path, m.Path, m.Writable})
+	}
+	type lforward struct {
+		GuestPort      int    `json:"guestPort,omitempty"`
+		HostPort       int    `json:"hostPort,omitempty"`
+		HostIP         string `json:"hostIP,omitempty"`
+		GuestPortRange []int  `json:"guestPortRange,omitempty"`
+		Ignore         bool   `json:"ignore,omitempty"`
+	}
+	forwards := []lforward{}
+	for _, f := range s.Forwards {
+		forwards = append(forwards, lforward{GuestPort: f.Guest, HostPort: f.Host, HostIP: f.HostIP()})
+	}
+	forwards = append(forwards, lforward{GuestPortRange: []int{1, 65535}, Ignore: true})
+	mj, err := json.Marshal(mounts)
+	if err != nil {
+		return nil, err
+	}
+	fj, err := json.Marshal(forwards)
+	if err != nil {
+		return nil, err
+	}
+	return []string{
+		"--set", ".mounts = " + string(mj),
+		"--set", ".portForwards = " + string(fj),
+		"--set", fmt.Sprintf(".cpus = %d", s.CPUs),
+		"--set", fmt.Sprintf(".memory = \"%dGiB\"", s.MemoryGiB),
+	}, nil
+}

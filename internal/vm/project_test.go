@@ -1,0 +1,220 @@
+package vm
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// projectEnv gives an isolated ASB_HOME and a project directory with the given asb.yaml.
+func projectEnv(t *testing.T, yaml string) (root, dir string) {
+	t.Helper()
+	root = t.TempDir()
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		root = r
+	}
+	t.Setenv("ASB_HOME", filepath.Join(root, "state", "asb"))
+	dir = filepath.Join(root, "asb", "proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ProjectFile), []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root, dir
+}
+
+func mkdirs(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestProjectDefaultsComeFromTheDirectory(t *testing.T) {
+	_, dir := projectEnv(t, "")
+	p, err := LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "proj" || p.CPUs != 2 || p.MemoryGiB != 4 || p.DiskGiB != 40 || p.VMType != "vz" {
+		t.Errorf("%+v", p.Declared)
+	}
+}
+
+func TestProjectRejectsUnknownKeys(t *testing.T) {
+	_, dir := projectEnv(t, "mount_ro: [/tmp]\n")
+	if _, err := LoadProject(dir); err == nil || !strings.Contains(err.Error(), "mount_ro") {
+		t.Fatalf("a misspelt key must fail loudly: %v", err)
+	}
+}
+
+func TestProjectResolvesRelativeAndHomePaths(t *testing.T) {
+	root, dir := projectEnv(t, "mounts: [../../work/app]\nmounts_ro: [../../ref]\n")
+	mkdirs(t, filepath.Join(root, "work", "app"), filepath.Join(root, "ref"))
+	p, err := LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Mount{{Path: filepath.Join(root, "work", "app"), Writable: true}, {Path: filepath.Join(root, "ref")}}
+	if len(p.Mounts) != 2 || p.Mounts[0] != want[0] || p.Mounts[1] != want[1] {
+		t.Errorf("got %+v want %+v", p.Mounts, want)
+	}
+	if got := expandPath(dir, "~/x"); !filepath.IsAbs(got) || strings.Contains(got, "~") {
+		t.Errorf("~ not expanded: %s", got)
+	}
+}
+
+func TestProjectDirectoryMustNotBeMounted(t *testing.T) {
+	root, dir := projectEnv(t, "mounts: [..]\n")
+	if _, err := LoadProject(dir); err == nil {
+		t.Error("a mount that contains the project directory must be refused")
+	}
+	if err := os.WriteFile(filepath.Join(dir, ProjectFile), []byte("mounts: ['.']\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadProject(dir); err == nil {
+		t.Error("mounting the project directory itself must be refused")
+	}
+	_ = root
+}
+
+func TestMountsMustNotContainAnotherVMsProjectDirectory(t *testing.T) {
+	root, dir := projectEnv(t, "")
+	p, err := LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.NewSpec(0).Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckMount(filepath.Join(root, "asb")); err == nil {
+		t.Error("VM B must not be able to mount a directory that holds VM A's asb.yaml")
+	}
+	mkdirs(t, filepath.Join(root, "other"))
+	if _, err := CheckMount(filepath.Join(root, "other")); err != nil {
+		t.Errorf("unrelated directories stay mountable: %v", err)
+	}
+}
+
+func TestProjectDirectoryMustNotLieInsideAnotherVMsMount(t *testing.T) {
+	root, dir := projectEnv(t, "name: second\n")
+	other := baseSpec()
+	other.Name = "first"
+	other.Mounts = []Mount{{Path: filepath.Join(root, "asb"), Writable: true}}
+	if err := other.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadProject(dir); err == nil {
+		t.Error("a project directory visible through another VM's mount must be refused")
+	}
+}
+
+func declared(t *testing.T, dir string) (Spec, Declared) {
+	t.Helper()
+	p, err := LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.NewSpec(1), p.Declared
+}
+
+func TestPlanForClassifiesChanges(t *testing.T) {
+	root, dir := projectEnv(t, "")
+	mkdirs(t, filepath.Join(root, "a"), filepath.Join(root, "b"))
+	stored, d := declared(t, dir)
+	if got := PlanFor(stored, d).Change; got != Unchanged {
+		t.Errorf("identical: %v", got)
+	}
+	cases := map[string]struct {
+		edit func(*Declared)
+		want Change
+	}{
+		"allow":      {func(d *Declared) { d.Allow = []string{`^github\.com$`} }, ProfileOnly},
+		"autonomy":   {func(d *Declared) { d.Autonomy = "edits" }, ProfileOnly},
+		"mount":      {func(d *Declared) { d.Mounts = []Mount{{Path: filepath.Join(root, "a"), Writable: true}} }, Restart},
+		"mount mode": {func(d *Declared) { d.Mounts = []Mount{{Path: filepath.Join(root, "a")}} }, Restart},
+		"forward":    {func(d *Declared) { d.Forwards = []Forward{{Guest: 8080, Host: 18080}} }, Restart},
+		"cpus":       {func(d *Declared) { d.CPUs = 4 }, Restart},
+		"memory":     {func(d *Declared) { d.MemoryGiB = 8 }, Restart},
+		"disk":       {func(d *Declared) { d.DiskGiB = 80 }, Recreate},
+		"vm type":    {func(d *Declared) { d.VMType = "qemu" }, Recreate},
+	}
+	for name, c := range cases {
+		next := d
+		c.edit(&next)
+		if got := PlanFor(stored, next).Change; got != c.want {
+			t.Errorf("%s: got %v want %v", name, got, c.want)
+		}
+	}
+	// the strongest change wins, and order in the lists does not matter
+	next := d
+	next.Allow, next.DiskGiB = []string{`^x$`}, 80
+	if got := PlanFor(stored, next).Change; got != Recreate {
+		t.Errorf("combined: %v", got)
+	}
+	a, b := stored, d
+	a.Allow, b.Allow = []string{`^a$`, `^b$`}, []string{`^b$`, `^a$`}
+	if got := PlanFor(a, b).Change; got != Unchanged {
+		t.Errorf("reordered allow list: %v", got)
+	}
+}
+
+func TestNewForwardsAreOnlyTheAdditions(t *testing.T) {
+	s := baseSpec()
+	s.Forwards = []Forward{{Guest: 80, Host: 8080}}
+	d := Declared{Forwards: []Forward{{Guest: 80, Host: 8080}, {Guest: 443, Host: 8443}}}
+	got := NewForwards(s, d)
+	if len(got) != 1 || got[0].Host != 8443 {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestLimaEditArgsSetOnlyWhatAsbYamlControls(t *testing.T) {
+	s := baseSpec()
+	s.Mounts = []Mount{{Path: "/work/a", Writable: true}, {Path: "/work/ref"}}
+	s.Forwards = []Forward{{Guest: 443, Host: 443}}
+	args, err := s.LimaEditArgs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, "\n")
+	for _, want := range []string{
+		`.mounts = [{"location":"/work/a","mountPoint":"/work/a","writable":true},{"location":"/work/ref","mountPoint":"/work/ref","writable":false}]`,
+		`"guestPort":443,"hostPort":443,"hostIP":"0.0.0.0"`,
+		`"guestPortRange":[1,65535],"ignore":true`,
+		`.cpus = 2`, `.memory = "4GiB"`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %s in\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "provision") {
+		t.Error("the lockdown provision scripts must not be touched")
+	}
+	s.Mounts = nil
+	args, _ = s.LimaEditArgs()
+	if !strings.Contains(strings.Join(args, "\n"), ".mounts = []") {
+		t.Error("no mounts must render as an empty list, not null")
+	}
+}
+
+func TestRenamingAProjectVMIsDetected(t *testing.T) {
+	_, dir := projectEnv(t, "name: first\n")
+	p, err := LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.NewSpec(0).Save(); err != nil {
+		t.Fatal(err)
+	}
+	if o, ok := OtherVMOfProject("second", p.Dir); !ok || o.Name != "first" {
+		t.Errorf("a renamed VM must be found: %+v %v", o, ok)
+	}
+	if _, ok := OtherVMOfProject("first", p.Dir); ok {
+		t.Error("the VM itself is not another VM")
+	}
+}

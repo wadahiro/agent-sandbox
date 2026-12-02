@@ -31,8 +31,30 @@ go build -o asb ./cmd/asb
 - On macOS versions or Intel Macs where Lima's `vz` is not available, use `asb up NAME -vm-type qemu`.
 - Allow more hosts with `-allow '^github\.com$:443'` (repeatable). Docker Hub is allowed by default.
 
+## Project directory (asb.yaml)
+
+Keep the VM's settings in a directory of its own, outside everything you mount:
+
+```yaml
+# ~/asb/myproj/asb.yaml
+name: myproj          # default: the directory name
+memory: 4             # GiB; cpus and disk (GiB) also; vm_type: vz | qemu
+mounts:    [~/src/app, ~/src/lib]   # read-write; ~ and paths relative to this directory work
+mounts_ro: [~/src/reference]
+allow_presets: [mise, npm]
+allow: ['^github\.com$:443']
+forwards: ["443:443"]               # guest:host
+autonomy: ask
+```
+
+```sh
+cd ~/asb/myproj && asb up   # creates the VM; run it again after editing the file
+```
+
+Mounts, forwards, CPUs and memory are applied by stopping the VM, changing it and starting it again (asb asks first; `-y` skips the question). The disk and everything installed in the VM stay. `vm_type` and `disk` can only change in a new VM. asb refuses to mount a directory that contains a project directory, so the agent cannot edit `asb.yaml`.
+
 ## Known limits
 
 - A writable mount is trusted by the host: files the agent writes there (`.git/config`, git hooks, `mise.toml`, ...) may later be used by tools running on the host.
-- asb forwards nothing to the host unless you pass `-forward guest:host`. Host ports >= 1024 listen on 127.0.0.1 only. macOS lets an unprivileged process bind a port below 1024 only on the wildcard address, so `-forward 443:443` makes the VM's port reachable from your network as well (asb warns). A host port can be owned by one VM at a time; `asb up` refuses a port that another VM or process already uses.
+- In flag mode (`asb up NAME -mount ...`) mounts and forwards are fixed when the VM is created. Declare the VM in an `asb.yaml` instead (see below) to change them later. asb forwards nothing to the host unless you pass `-forward guest:host`. Host ports >= 1024 listen on 127.0.0.1 only. macOS lets an unprivileged process bind a port below 1024 only on the wildcard address, so `-forward 443:443` makes the VM's port reachable from your network as well (asb warns). A host port can be owned by one VM at a time; `asb up` refuses a port that another VM or process already uses.
 - Credential injection, the login flow and agent installation are not wired into the CLI yet (the proxy supports them; see `docs/DESIGN.md`).

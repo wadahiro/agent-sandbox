@@ -9,7 +9,7 @@ import (
 const usage = `usage: asb <command> [arguments]
 
 commands:
-  up NAME [flags]       create (or start) a sandbox VM and make the proxy serve it
+  up [NAME] [flags]     create (or start) a sandbox VM and make the proxy serve it; without NAME, from ./asb.yaml (-project DIR)
   down NAME             stop the VM (state and disk are kept)
   destroy NAME [-y]     delete the VM and its state
   install NAME [what]   install claude, codex, ast-grep and/or mise (fetched and verified on the host, then copied into the VM)

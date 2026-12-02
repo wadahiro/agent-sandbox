@@ -59,6 +59,13 @@ func Stop(instance string) error {
 	return err
 }
 
+// Edit changes the settings of a stopped instance. Lima keeps its own copy of the definition, so this is the only way
+// to change mounts, forwards, CPUs or memory without re-creating the instance (and losing its disk).
+func Edit(instance string, setArgs ...string) error {
+	_, err := Run(append([]string{"edit", "--tty=false", instance}, setArgs...)...)
+	return err
+}
+
 func Delete(instance string) error {
 	_, err := Run("delete", "--force", instance)
 	return err

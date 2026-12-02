@@ -41,15 +41,52 @@ func cmdUp(args []string) error {
 	fs.Var(&presets, "allow-preset", "allow a toolchain's hosts: "+presetNames()+" (repeatable)")
 	fs.Var(&allow, "allow", `extra allowed host: regex or regex:port,port, e.g. '^github\.com$:443' (repeatable)`)
 	fs.Var(&fwd, "forward", "guest:host port to forward to the host (repeatable). Host ports >= 1024 listen on 127.0.0.1; ports below 1024 (80, 443) listen on all interfaces")
-	name, rest, err := needName(fs, args)
-	if err != nil {
-		return err
+	project := fs.String("project", ".", "project directory with an asb.yaml (used when no NAME is given)")
+	yes := fs.Bool("y", false, "do not ask before stopping a running VM to apply changes from asb.yaml")
+	var name string
+	var proj *vm.Project
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		name = args[0]
+		fs.Parse(args[1:])
+	} else {
+		fs.Parse(args)
+		set := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+		for _, f := range []string{"cpus", "memory", "disk", "vm-type", "mount", "mount-ro", "autonomy", "allow-preset", "allow", "forward"} {
+			if set[f] {
+				return fmt.Errorf("-%s is not used with %s: write it in the asb.yaml of the project", f, vm.ProjectFile)
+			}
+		}
+		p, err := vm.LoadProject(*project)
+		if err != nil {
+			return err
+		}
+		proj, name = &p, p.Name
 	}
-	fs.Parse(rest)
 
 	spec, err := vm.Load(name)
 	isNew := err != nil
-	if isNew {
+	if proj != nil && !isNew && spec.ProjectDir != proj.Dir {
+		if spec.ProjectDir == "" {
+			return fmt.Errorf("the VM %q was created with flags, not from a project; destroy it first (asb destroy %s) or use another name in %s", name, name, vm.ProjectFile)
+		}
+		return fmt.Errorf("the VM %q belongs to the project %s; use another name in %s or destroy that VM", name, spec.ProjectDir, vm.ProjectFile)
+	}
+	if proj == nil && !isNew && spec.ProjectDir != "" {
+		return fmt.Errorf("the VM %q is declared by %s/%s; run asb up in that directory (or with -project)", name, spec.ProjectDir, vm.ProjectFile)
+	}
+	if isNew && proj != nil {
+		if o, ok := vm.OtherVMOfProject(name, proj.Dir); ok {
+			return fmt.Errorf("this project already declares the VM %q; put name: %s back in %s, or destroy it first (asb destroy %s)", o.Name, o.Name, vm.ProjectFile, o.Name)
+		}
+		if err := createFromProject(*proj); err != nil {
+			return err
+		}
+		spec, err = vm.Load(name)
+		if err != nil {
+			return err
+		}
+	} else if isNew {
 		if err := vm.ValidateName(name); err != nil {
 			return err
 		}
@@ -100,11 +137,7 @@ func cmdUp(args []string) error {
 		if err := vm.CheckForwardsFree(spec); err != nil {
 			return err
 		}
-		for _, f := range spec.Forwards {
-			if f.ExposesLAN() {
-				fmt.Fprintf(os.Stderr, "asb: warning: host port %d is below 1024, so macOS only allows it on every interface: it will be reachable from your network, not just from this machine\n", f.Host)
-			}
-		}
+		warnLAN(spec.Forwards)
 		y, err := spec.LimaYAML()
 		if err != nil {
 			return err
@@ -115,8 +148,12 @@ func cmdUp(args []string) error {
 		if err := os.WriteFile(home.LimaYAML(name), y, 0o600); err != nil {
 			return err
 		}
+	} else if proj != nil {
+		if err := reconcileProject(&spec, *proj, *yes); err != nil {
+			return err
+		}
 	} else if len(rw)+len(ro)+len(allow)+len(fwd) > 0 {
-		fmt.Fprintln(os.Stderr, "asb: the VM already exists; mounts and forwards are fixed at creation (destroy and re-create to change them); use the allow command for the allow list")
+		fmt.Fprintln(os.Stderr, "asb: the VM already exists, so these flags are ignored; mounts and forwards are fixed at creation in flag mode (destroy and re-create to change them), and the allow command changes the allow list. A VM created from a project directory (asb.yaml) can be changed by editing the file and running asb up again")
 	}
 
 	if !isNew {
@@ -152,6 +189,114 @@ func cmdUp(args []string) error {
 		fmt.Fprintf(os.Stderr, "asb: could not start the edge watcher: %v\n", err)
 	}
 	fmt.Printf("VM %q is running (proxy ports %d-%d on 127.0.0.1).\n  asb shell %s\n  asb doctor %s\n", name, spec.Ports.Explicit, spec.Ports.Login, name, name)
+	return nil
+}
+
+func warnLAN(fwds []vm.Forward) {
+	for _, f := range fwds {
+		if f.ExposesLAN() {
+			fmt.Fprintf(os.Stderr, "asb: warning: host port %d is below 1024, so macOS only allows it on every interface: it will be reachable from your network, not just from this machine\n", f.Host)
+		}
+	}
+}
+
+// createFromProject records a new VM declared by an asb.yaml and renders its Lima definition.
+func createFromProject(p vm.Project) error {
+	used, err := vm.UsedSlots()
+	if err != nil {
+		return err
+	}
+	slot, err := vm.AllocateSlot(used)
+	if err != nil {
+		return err
+	}
+	spec := p.NewSpec(slot)
+	spec.CreatedAt = time.Now()
+	if err := spec.Validate(); err != nil {
+		return err
+	}
+	if err := vm.CheckForwardsFree(spec); err != nil {
+		return err
+	}
+	warnLAN(spec.Forwards)
+	y, err := spec.LimaYAML()
+	if err != nil {
+		return err
+	}
+	if err := spec.Save(); err != nil {
+		return err
+	}
+	return os.WriteFile(home.LimaYAML(spec.Name), y, 0o600)
+}
+
+// reconcileProject brings an existing VM in line with its asb.yaml. Allow list and autonomy only need the proxy
+// profile; mounts, forwards, CPUs and memory need the VM stopped while Lima's own copy of the definition is edited
+// (the disk, and everything stored on it, stays); VM type and disk size cannot change.
+func reconcileProject(spec *vm.Spec, p vm.Project, yes bool) error {
+	plan := vm.PlanFor(*spec, p.Declared)
+	if plan.Change == vm.Unchanged {
+		return nil
+	}
+	if plan.Change == vm.Recreate {
+		return fmt.Errorf("%s cannot be applied to the existing VM (%s); destroy it to change that: asb destroy %s", vm.ProjectFile, strings.Join(plan.Reasons, ", "), spec.Name)
+	}
+	next := *spec
+	next.Apply(p.Declared)
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	if plan.Change == vm.ProfileOnly {
+		if err := next.Save(); err != nil {
+			return err
+		}
+		*spec = next
+		fmt.Printf("applied from %s: %s\n", vm.ProjectFile, strings.Join(plan.Reasons, ", "))
+		return nil
+	}
+	added := next
+	added.Forwards = vm.NewForwards(*spec, p.Declared)
+	if err := vm.CheckForwardsFree(added); err != nil {
+		return err
+	}
+	warnLAN(added.Forwards)
+	st, err := lima.Status(spec.Instance())
+	if err != nil {
+		return err
+	}
+	if st == "Running" {
+		if !yes {
+			fmt.Printf("%s changed (%s). The VM %q has to stop and start again; anything running inside it ends. Continue? [y/N] ", vm.ProjectFile, strings.Join(plan.Reasons, ", "), spec.Name)
+			ans, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+			if a := strings.ToLower(strings.TrimSpace(ans)); a != "y" && a != "yes" {
+				return fmt.Errorf("aborted")
+			}
+		}
+		stopWatcher(spec.Name)
+		if err := lima.Stop(spec.Instance()); err != nil {
+			return err
+		}
+	}
+	if st != "" {
+		args, err := next.LimaEditArgs()
+		if err != nil {
+			return err
+		}
+		if err := lima.Edit(spec.Instance(), args...); err != nil {
+			return err
+		}
+	}
+	y, err := next.LimaYAML()
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(home.LimaYAML(spec.Name), y, 0o600); err != nil {
+		return err
+	}
+	if err := next.Save(); err != nil {
+		return err
+	}
+	*spec = next
+	fmt.Printf("applied from %s: %s\n", vm.ProjectFile, strings.Join(plan.Reasons, ", "))
 	return nil
 }
 
@@ -301,6 +446,9 @@ func cmdAllow(args []string) error {
 		}
 		return nil
 	}
+	if spec.ProjectDir != "" {
+		return fmt.Errorf("%s is declared by %s/%s: edit the allow list there and run asb up", name, spec.ProjectDir, vm.ProjectFile)
+	}
 	for _, e := range entries {
 		if _, err := vm.ParseAllow(e); err != nil {
 			return err
@@ -352,6 +500,9 @@ func cmdAutonomy(args []string) error {
 	spec, err := vm.Load(name)
 	if err != nil {
 		return fmt.Errorf("no VM named %q", name)
+	}
+	if fs.NArg() > 0 && spec.ProjectDir != "" {
+		return fmt.Errorf("%s is declared by %s/%s: set autonomy there and run asb up", name, spec.ProjectDir, vm.ProjectFile)
 	}
 	if fs.NArg() == 0 {
 		lvl := spec.Autonomy
