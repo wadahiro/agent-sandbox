@@ -90,8 +90,8 @@ type Spec struct {
 	// Published are the forwards added to a running VM with "asb port publish". They need no VM restart and are
 	// re-applied by "asb up". Host ports are always >= 1024 and listen on 127.0.0.1.
 	Published []Forward `json:"published,omitempty"`
-	Autonomy    string    `json:"autonomy,omitempty"` // default for asb run: ask, edits, allowlist, auto or full
-	Allow       []string  `json:"allow"`              // extra allow-list entries (host regex, optional ":port,port")
+	Autonomy  string    `json:"autonomy,omitempty"` // default for asb run: ask, edits, allowlist, auto or full
+	Allow     []string  `json:"allow"`              // extra allow-list entries (host regex, optional ":port,port")
 	// Agents records what was installed and logged in. LoginWindow names the agent whose login window is open
 	// (the proxy profile is then the permissive login profile); anything non-empty and found later is stale.
 	Agents      map[string]AgentState `json:"agents,omitempty"`
