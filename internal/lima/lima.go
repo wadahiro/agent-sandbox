@@ -3,6 +3,7 @@ package lima
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -27,6 +28,37 @@ func tail(s string, n int) string {
 		return s
 	}
 	return "..." + s[len(s)-n:]
+}
+
+// SudoersHint is shown when Lima refuses to start an instance because its sudoers file is out of date. asb cannot fix
+// it: the file is Lima's own, host-wide and owned by root, and rewriting it needs sudo.
+const SudoersHint = `Lima's sudoers file (/private/etc/sudoers.d/lima) is out of sync with this limactl. That is a setting of Lima, not of asb: asb VMs do not use socket_vmnet, but limactl checks the file before every start.
+Regenerate it once, then run asb up again:
+  limactl sudoers >/tmp/lima-sudoers && sudo install -o root -g wheel -m 0444 /tmp/lima-sudoers /private/etc/sudoers.d/lima
+This replaces the file: entries Lima prints only for other users (for example --block-device) are not kept.`
+
+// IsSudoersProblem reports whether limactl's output says that the sudoers file is out of sync.
+func IsSudoersProblem(out string) bool {
+	return strings.Contains(out, "sudoers file") && strings.Contains(out, "out of sync")
+}
+
+// CheckSudoers fails with SudoersHint when limactl would refuse to start an instance because of its sudoers file.
+// Any other result of the check (no file, no vmnet, an old limactl without the flag) is not asb's business and passes,
+// so that this never blocks a setup that works.
+func CheckSudoers() error {
+	out, err := Run("sudoers", "--check")
+	if err != nil && IsSudoersProblem(out+err.Error()) {
+		return errors.New(SudoersHint)
+	}
+	return nil
+}
+
+// ExplainStartError replaces limactl's long sudoers message with SudoersHint and leaves other errors as they are.
+func ExplainStartError(err error) error {
+	if err != nil && IsSudoersProblem(err.Error()) {
+		return errors.New(SudoersHint)
+	}
+	return err
 }
 
 // Status returns the Lima status of an instance ("Running", "Stopped", ...) or "" if it does not exist.

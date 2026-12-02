@@ -76,6 +76,12 @@ func cmdUp(args []string) error {
 	if proj == nil && !isNew && spec.ProjectDir != "" {
 		return fmt.Errorf("the VM %q is declared by %s/%s; run asb up in that directory (or with -project)", name, spec.ProjectDir, vm.ProjectFile)
 	}
+	// Lima checks its sudoers file before every start; find out before a VM is created, not after minutes of work.
+	if st, _ := lima.Status(vm.InstancePrefix + name); st != "Running" {
+		if err := lima.CheckSudoers(); err != nil {
+			return err
+		}
+	}
 	if isNew && proj != nil {
 		if o, ok := vm.OtherVMOfProject(name, proj.Dir); ok {
 			return fmt.Errorf("this project already declares the VM %q; put name: %s back in %s, or destroy it first (asb destroy %s)", o.Name, o.Name, vm.ProjectFile, o.Name)
@@ -174,12 +180,12 @@ func cmdUp(args []string) error {
 	case "":
 		fmt.Printf("creating %s (first boot installs Docker; this takes a few minutes)...\n", spec.Instance())
 		if err := lima.Create(spec.Instance(), home.LimaYAML(name)); err != nil {
-			return fmt.Errorf("%w\n(the state is kept; run \"asb destroy %s\" to start over)", err, name)
+			return fmt.Errorf("%w\n(the state is kept; run \"asb destroy %s\" to start over)", lima.ExplainStartError(err), name)
 		}
 		fallthrough
 	case "Stopped":
 		if err := lima.Start(spec.Instance()); err != nil {
-			return err
+			return lima.ExplainStartError(err)
 		}
 	case "Running":
 	default:
