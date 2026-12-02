@@ -42,6 +42,7 @@ memory: 4             # GiB; cpus and disk (GiB) also; vm_type: vz | qemu
 mounts:    [~/src/app, ~/src/lib]   # read-write; ~ and paths relative to this directory work
 mounts_ro: [~/src/reference]
 allow_presets: [mise, npm]
+upstream: http://localhost:3128      # optional: the host proxy reaches the internet through this proxy
 allow: ['^github\.com$:443']
 forwards: ["443:443"]               # guest:host
 autonomy: ask

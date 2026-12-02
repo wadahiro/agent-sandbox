@@ -94,6 +94,7 @@ type Spec struct {
 	// re-applied by "asb up". Host ports are always >= 1024 and listen on 127.0.0.1.
 	Published []Forward `json:"published,omitempty"`
 	Autonomy  string    `json:"autonomy,omitempty"` // default for asb run: ask, edits, allowlist, auto or full
+	Upstream  string    `json:"upstream,omitempty"` // proxy the asb proxy uses for this VM: "", "direct" or a proxy URL
 	Allow     []string  `json:"allow"`              // extra allow-list entries (host regex, optional ":port,port")
 	// Agents records what was installed and logged in. LoginWindow names the agent whose login window is open
 	// (the proxy profile is then the permissive login profile); anything non-empty and found later is stale.
@@ -429,9 +430,14 @@ func (s Spec) baseProfile() (proxy.ProfileConfig, error) {
 		allow = append(allow, pa)
 	}
 	addr := func(p int) string { return fmt.Sprintf("127.0.0.1:%d", p) }
+	var up *proxy.UpstreamConfig
+	if s.Upstream != "" {
+		up = &proxy.UpstreamConfig{Proxy: s.Upstream}
+	}
 	return proxy.ProfileConfig{
-		Name:   s.Name,
-		Listen: addr(s.Ports.Explicit),
+		Name:     s.Name,
+		Upstream: up,
+		Listen:   addr(s.Ports.Explicit),
 		Transparent: &proxy.TransparentConfig{
 			TLSListen: addr(s.Ports.TLS), HTTPListen: addr(s.Ports.HTTP), DNSListen: addr(s.Ports.DNS),
 		},

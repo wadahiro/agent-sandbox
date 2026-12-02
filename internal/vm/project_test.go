@@ -249,3 +249,35 @@ func TestInitProjectRemovesAFileThatAsbUpWouldReject(t *testing.T) {
 		t.Error("the rejected file must not be left behind")
 	}
 }
+
+func TestUpstreamIsValidatedAndReachesTheProfile(t *testing.T) {
+	for _, ok := range []string{"", "direct", "http://localhost:13128", "https://proxy.corp:8443", "socks5://127.0.0.1:1080", "http://user:pw@proxy:3128"} {
+		if err := ValidateUpstream(ok); err != nil {
+			t.Errorf("%q should be valid: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"localhost:13128", "ftp://proxy:21", "http://", "proxy"} {
+		if ValidateUpstream(bad) == nil {
+			t.Errorf("%q should be rejected", bad)
+		}
+	}
+	if err := ValidateUpstream("ftp://u:secret@proxy"); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Errorf("a password must not appear in the error: %v", err)
+	}
+	_, dir := projectEnv(t, "upstream: http://localhost:13128\n")
+	stored, d := declared(t, dir)
+	if stored.Upstream != "http://localhost:13128" {
+		t.Fatalf("not applied: %q", stored.Upstream)
+	}
+	pc, err := stored.Profile()
+	if err != nil || pc.Upstream == nil || pc.Upstream.Proxy != "http://localhost:13128" {
+		t.Fatalf("profile upstream: %+v %v", pc.Upstream, err)
+	}
+	if pc, _ := baseSpec().Profile(); pc.Upstream != nil {
+		t.Error("without upstream the profile must keep the proxy's global setting")
+	}
+	d.Upstream = "direct"
+	if got := PlanFor(stored, d).Change; got != ProfileOnly {
+		t.Errorf("changing the upstream only reloads the proxy: %v", got)
+	}
+}

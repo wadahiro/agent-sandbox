@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,6 +29,7 @@ type ProjectConfig struct {
 	Disk         int      `yaml:"disk"`
 	Mounts       []string `yaml:"mounts"`
 	MountsRO     []string `yaml:"mounts_ro"`
+	Upstream     string   `yaml:"upstream"`
 	Allow        []string `yaml:"allow"`
 	AllowPresets []string `yaml:"allow_presets"`
 	Forwards     []string `yaml:"forwards"`
@@ -44,6 +46,7 @@ type Declared struct {
 	Mounts    []Mount
 	Forwards  []Forward
 	Allow     []string
+	Upstream  string
 	Autonomy  string
 }
 
@@ -104,6 +107,10 @@ func (c ProjectConfig) resolve(dir string) (Declared, error) {
 	if d.DiskGiB == 0 {
 		d.DiskGiB = 40
 	}
+	if err := ValidateUpstream(c.Upstream); err != nil {
+		return d, err
+	}
+	d.Upstream = c.Upstream
 	if !ValidAutonomy(d.Autonomy) {
 		return d, fmt.Errorf("unknown autonomy %q (known: %s)", d.Autonomy, strings.Join(AutonomyLevels, ", "))
 	}
@@ -163,6 +170,31 @@ func expandPath(dir, p string) string {
 	return filepath.Clean(p)
 }
 
+// ValidateUpstream accepts "" (the proxy's global setting), "direct" (no upstream proxy for this VM) or the URL of an
+// http, https, socks5 or socks5h proxy. The proxy resolves "localhost" on the host, not in the VM.
+func ValidateUpstream(s string) error {
+	if s == "" || s == "direct" {
+		return nil
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || u.Hostname() == "" {
+		return fmt.Errorf("upstream %q: use a URL such as http://localhost:3128, or direct", redactURL(s))
+	}
+	switch u.Scheme {
+	case "http", "https", "socks5", "socks5h":
+		return nil
+	}
+	return fmt.Errorf("upstream %q: scheme must be http, https, socks5 or socks5h", redactURL(s))
+}
+
+// redactURL hides a password in a proxy URL before it is shown in an error.
+func redactURL(s string) string {
+	if u, err := url.Parse(s); err == nil && u.User != nil {
+		return u.Redacted()
+	}
+	return s
+}
+
 // ParseForward parses "guest:host".
 func ParseForward(s string) (Forward, error) {
 	g, h, ok := strings.Cut(s, ":")
@@ -219,7 +251,7 @@ func (p Project) NewSpec(slot int) Spec {
 // Apply copies a declaration onto the spec and keeps the runtime state (slot, ports, agents, published forwards).
 func (s *Spec) Apply(d Declared) {
 	s.Name, s.VMType, s.CPUs, s.MemoryGiB = d.Name, d.VMType, d.CPUs, d.MemoryGiB
-	s.Mounts, s.Forwards, s.Allow, s.Autonomy = d.Mounts, d.Forwards, d.Allow, d.Autonomy
+	s.Mounts, s.Forwards, s.Allow, s.Autonomy, s.Upstream = d.Mounts, d.Forwards, d.Allow, d.Autonomy, d.Upstream
 }
 
 // Change says how much of a running VM an edit of asb.yaml touches.
@@ -267,6 +299,9 @@ func PlanFor(stored Spec, d Declared) Plan {
 	}
 	if !sameSet(stored.Allow, d.Allow) {
 		raise(ProfileOnly, "allow list changed")
+	}
+	if stored.Upstream != d.Upstream {
+		raise(ProfileOnly, "upstream proxy changed")
 	}
 	if stored.Autonomy != d.Autonomy {
 		raise(ProfileOnly, "autonomy changed")
@@ -411,6 +446,7 @@ func projectTemplate(name string, mounts, mountsRO []string) string {
 		"# Directories of the host the VM can see, at the same path. ~ and paths relative to this directory work.\n" +
 		list("mounts", mounts, "~/src/app") +
 		list("mounts_ro", mountsRO, "~/src/reference") +
+		"# upstream: http://localhost:3128   # proxy the host's asb proxy uses to reach the internet (resolved on the host); direct = none\n" +
 		"# allow_presets: [mise, npm]   # " + presetNamesList() + "\n" +
 		"# allow: ['^github\\.com$:443']\n" +
 		"# forwards: [\"443:443\"]        # guest:host\n" +
