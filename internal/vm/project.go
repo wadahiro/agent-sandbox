@@ -360,3 +360,68 @@ func (s Spec) LimaEditArgs() ([]string, error) {
 		"--set", fmt.Sprintf(".memory = \"%dGiB\"", s.MemoryGiB),
 	}, nil
 }
+
+// InitProject writes a commented asb.yaml into dir (created if missing) and refuses to overwrite one. The file is
+// loaded back before it is kept, so asb never leaves behind a file that asb up would reject.
+func InitProject(dir, name string, mounts, mountsRO []string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(abs, 0o755); err != nil {
+		return "", err
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(real, ProjectFile)
+	if _, err := os.Stat(path); err == nil {
+		return "", fmt.Errorf("%s already exists", path)
+	}
+	if err := os.WriteFile(path, []byte(projectTemplate(name, mounts, mountsRO)), 0o644); err != nil {
+		return "", err
+	}
+	if _, err := LoadProject(real); err != nil {
+		os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+func projectTemplate(name string, mounts, mountsRO []string) string {
+	list := func(key string, paths []string, example string) string {
+		if len(paths) == 0 {
+			return "# " + key + ": [" + example + "]\n"
+		}
+		var q []string
+		for _, p := range paths {
+			q = append(q, strconv.Quote(p))
+		}
+		return key + ": [" + strings.Join(q, ", ") + "]\n"
+	}
+	nameLine := "# name: myproj             # default: the name of this directory\n"
+	if name != "" {
+		nameLine = "name: " + name + "\n"
+	}
+	return "# asb.yaml: declares one sandbox VM. Keep this directory out of every mount.\n" +
+		"# Edit it and run `asb up` again to apply (mounts, forwards, cpus and memory restart the VM).\n" +
+		nameLine +
+		"# cpus: 2\n# memory: 4                # GiB\n# disk: 40                 # GiB, fixed once the VM exists\n# vm_type: vz              # or qemu (older macOS, Intel Macs without vz)\n" +
+		"# Directories of the host the VM can see, at the same path. ~ and paths relative to this directory work.\n" +
+		list("mounts", mounts, "~/src/app") +
+		list("mounts_ro", mountsRO, "~/src/reference") +
+		"# allow_presets: [mise, npm]   # " + presetNamesList() + "\n" +
+		"# allow: ['^github\\.com$:443']\n" +
+		"# forwards: [\"443:443\"]        # guest:host\n" +
+		"# autonomy: ask               # " + strings.Join(AutonomyLevels, ", ") + "\n"
+}
+
+func presetNamesList() string {
+	var n []string
+	for k := range AllowPresets {
+		n = append(n, k)
+	}
+	sort.Strings(n)
+	return strings.Join(n, ", ")
+}

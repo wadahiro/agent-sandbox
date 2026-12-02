@@ -218,3 +218,34 @@ func TestRenamingAProjectVMIsDetected(t *testing.T) {
 		t.Error("the VM itself is not another VM")
 	}
 }
+
+func TestInitProjectWritesALoadableFileAndNeverOverwrites(t *testing.T) {
+	root, _ := projectEnv(t, "")
+	mkdirs(t, filepath.Join(root, "app"))
+	dir := filepath.Join(root, "asb", "fresh")
+	path, err := InitProject(dir, "fresh", []string{filepath.Join(root, "app")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := LoadProject(dir)
+	if err != nil || p.Name != "fresh" || len(p.Mounts) != 1 || !p.Mounts[0].Writable {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if _, err := InitProject(dir, "", nil, nil); err == nil {
+		t.Error("an existing asb.yaml must not be overwritten")
+	}
+	if b, _ := os.ReadFile(path); !strings.Contains(string(b), "# memory:") {
+		t.Errorf("the commented options are missing:\n%s", b)
+	}
+}
+
+func TestInitProjectRemovesAFileThatAsbUpWouldReject(t *testing.T) {
+	root, _ := projectEnv(t, "")
+	dir := filepath.Join(root, "asb", "bad")
+	if _, err := InitProject(dir, "", []string{filepath.Join(root, "missing")}, nil); err == nil {
+		t.Fatal("a mount that does not exist must be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(dir, ProjectFile)); err == nil {
+		t.Error("the rejected file must not be left behind")
+	}
+}

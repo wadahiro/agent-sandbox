@@ -9,6 +9,7 @@ import (
 const usage = `usage: asb <command> [arguments]
 
 commands:
+  init [DIR] [-name N] [-mount P]...   write an asb.yaml for a new project directory
   up [NAME] [flags]     create (or start) a sandbox VM and make the proxy serve it; without NAME, from ./asb.yaml (-project DIR)
   down NAME             stop the VM (state and disk are kept)
   destroy NAME [-y]     delete the VM and its state
@@ -36,6 +37,8 @@ func main() {
 	var err error
 	args := os.Args[2:]
 	switch os.Args[1] {
+	case "init":
+		err = cmdInit(args)
 	case "up":
 		err = cmdUp(args)
 	case "down":

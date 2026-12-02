@@ -33,7 +33,7 @@ go build -o asb ./cmd/asb
 
 ## Project directory (asb.yaml)
 
-Keep the VM's settings in a directory of its own, outside everything you mount:
+Keep the VM's settings in a directory of its own, outside everything you mount. `asb init ~/asb/myproj -mount ~/src/app` writes a commented starting point (`-mount` and `-mount-ro` are optional and repeatable); the file looks like this:
 
 ```yaml
 # ~/asb/myproj/asb.yaml

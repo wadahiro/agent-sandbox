@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -189,6 +190,31 @@ func cmdUp(args []string) error {
 		fmt.Fprintf(os.Stderr, "asb: could not start the edge watcher: %v\n", err)
 	}
 	fmt.Printf("VM %q is running (proxy ports %d-%d on 127.0.0.1).\n  asb shell %s\n  asb doctor %s\n", name, spec.Ports.Explicit, spec.Ports.Login, name, name)
+	return nil
+}
+
+// cmdInit writes an asb.yaml for a new project directory.
+func cmdInit(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	name := fs.String("name", "", "VM name (default: the name of the directory)")
+	var rw, ro multiFlag
+	fs.Var(&rw, "mount", "host directory to mount read-write (repeatable)")
+	fs.Var(&ro, "mount-ro", "host directory to mount read-only (repeatable)")
+	dir := "."
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		dir, args = args[0], args[1:]
+	}
+	fs.Parse(args)
+	if *name != "" {
+		if err := vm.ValidateName(*name); err != nil {
+			return err
+		}
+	}
+	path, err := vm.InitProject(dir, *name, rw, ro)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("wrote %s\nedit it, then: cd %s && asb up\n", path, filepath.Dir(path))
 	return nil
 }
 
