@@ -392,6 +392,44 @@ func TestPlainHTTPInjectAndChain(t *testing.T) {
 	}
 }
 
+// The real token must only ever travel to the injection host, whatever Host header the client claims.
+func TestPlainHTTPInjectPinsHostHeader(t *testing.T) {
+	dir := t.TempDir()
+	var got struct {
+		sync.Mutex
+		host, auth string
+	}
+	chain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.Lock()
+		got.host, got.auth = r.Host, r.Header.Get("Authorization")
+		got.Unlock()
+		io.WriteString(w, "ok")
+	}))
+	defer chain.Close()
+	pc := ProfileConfig{
+		Chain: []ChainConfig{{Host: `.*`, Proxy: chain.URL}},
+		Inject: []InjectConfig{{Host: "dedicated.test", Port: 80, Scheme: "http", DummyFile: writeFile(t, dir, "d", dummyTok),
+			Token: TokenConfig{Kind: "bearer-file", Path: writeFile(t, dir, "r", realTok)}, Paths: []string{"/v1/*"}}},
+	}
+	_, addr := startProxy(t, pc, false, nil)
+	c, _ := net.Dial("tcp", addr)
+	defer c.Close()
+	fmt.Fprintf(c, "GET http://dedicated.test/v1/x HTTP/1.1\r\nHost: evil.test\r\nAuthorization: Bearer %s\r\nConnection: close\r\n\r\n", dummyTok)
+	res, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, res.Body)
+	got.Lock()
+	defer got.Unlock()
+	if got.auth != "Bearer "+realTok {
+		t.Fatalf("the request did not reach the upstream with the real token (auth=%q, status=%d)", got.auth, res.StatusCode)
+	}
+	if got.host != "dedicated.test" {
+		t.Fatalf("the real token was sent with Host %q", got.host)
+	}
+}
+
 func TestPlainHTTPDeniedHost(t *testing.T) {
 	_, addr := startProxy(t, ProfileConfig{Allow: []AllowConfig{{Host: `^ok\.test$`}}}, false, nil)
 	c, _ := net.Dial("tcp", addr)
