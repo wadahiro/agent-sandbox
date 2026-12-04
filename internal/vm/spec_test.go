@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -464,5 +465,23 @@ func TestANewVMStartsWithAPendingBootstrap(t *testing.T) {
 	}
 	if s := p.NewSpec(0); !s.BootstrapPending || s.BootstrapOpen {
 		t.Errorf("pending=%v open=%v", s.BootstrapPending, s.BootstrapOpen)
+	}
+}
+
+func TestMisePresetCoversTheHostsMiseAsksForJava(t *testing.T) {
+	for _, host := range []string{"mise.jdx.dev", "mise-versions.jdx.dev", "mise-java.jdx.dev"} {
+		found := false
+		for _, e := range AllowPresets["mise"] {
+			a, err := ParseAllow(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if regexp.MustCompile(a.Host).MatchString(host) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("the mise preset must allow %s", host)
+		}
 	}
 }

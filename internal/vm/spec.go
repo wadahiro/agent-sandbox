@@ -344,7 +344,7 @@ var AllowPresets = map[string][]string{
 	// Node, Go, Java vendors, Maven/Gradle, Ruby, Rust, Deno, Terraform). Python and Bun come from GitHub releases.
 	"mise": {
 		`^(api\.)?github\.com$`, `^(objects|release-assets|github-releases|raw)\.githubusercontent\.com$`,
-		`^mise(-versions)?\.jdx\.dev$`,
+		`^mise(-versions|-java)?\.jdx\.dev$`,
 		`^nodejs\.org$`, `^go\.dev$`, `^dl\.google\.com$`,
 		`^api\.adoptium\.net$`, `^download\.java\.net$`, `^download\.oracle\.com$`, `^corretto\.aws$`, `^cdn\.azul\.com$`,
 		`^(archive|dlcdn|downloads)\.apache\.org$`, `^downloads\.gradle\.org$`, `^services\.gradle\.org$`,
