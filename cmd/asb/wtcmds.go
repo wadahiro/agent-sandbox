@@ -41,7 +41,7 @@ docker compose config --format json 2>"$e" || { cat "$e" >&2; exit 1; }
 `
 
 // composeEnvFilesShell is shell code, to run in a worktree's directory, that sets COMPOSE_ENV_FILES the way
-// "asb wt prepare" did: the list it saved, or for worktrees made by older versions only the worktree's own file.
+// "asb wt new" did: the list it saved, or for worktrees made by older versions only the worktree's own file.
 const composeEnvFilesShell = `if [ -f .data/compose.env-files ]; then COMPOSE_ENV_FILES="$(paste -sd, .data/compose.env-files)"; else COMPOSE_ENV_FILES="$PWD/.data/worktree.env"; fi; export COMPOSE_ENV_FILES
 `
 
@@ -53,7 +53,7 @@ func cmdWt(args []string) error {
 		return err
 	}
 	if len(rest) == 0 {
-		return fmt.Errorf("usage: asb wt [-vm NAME] new|prepare|stop|rm|ls|sync [args]")
+		return fmt.Errorf("usage: asb wt [-vm NAME] new|stop|rm|ls|sync [args]")
 	}
 	sub, rest := rest[0], rest[1:]
 	if err := t.ensureStateDirs(); err != nil {
@@ -62,8 +62,6 @@ func cmdWt(args []string) error {
 	switch sub {
 	case "new":
 		return wtNew(t, rest)
-	case "prepare":
-		return wtPrepare(t, rest)
 	case "stop":
 		return wtStop(t, rest)
 	case "rm":
@@ -73,7 +71,7 @@ func cmdWt(args []string) error {
 	case "sync":
 		return syncEdge(t)
 	}
-	return fmt.Errorf("unknown wt command %q (new, prepare, stop, rm, ls, sync)", sub)
+	return fmt.Errorf("unknown wt command %q (new, stop, rm, ls, sync)", sub)
 }
 
 // repoRoot returns the main checkout of the repository that cwd belongs to, resolved inside the VM (git never runs on
@@ -146,8 +144,19 @@ func wtNew(t *target, args []string) error {
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		defer fs.Parse(args[1:])
 	}
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return fmt.Errorf("usage: asb wt NAME new BRANCH [-alias ALIAS] [-from REF]   (run it inside the repository)")
+	if len(args) == 0 { // inside a worktree: prepare it again
+		env, dir, cfg, err := wtTarget(t, nil)
+		if err != nil {
+			return fmt.Errorf("usage: asb wt new [BRANCH] [-alias ALIAS] [-from REF]   (BRANCH may be left out inside a worktree)\n%w", err)
+		}
+		if err := wtPrepareIn(t, env, dir, cfg); err != nil {
+			return err
+		}
+		wtPrepared(env, dir)
+		return nil
+	}
+	if strings.HasPrefix(args[0], "-") {
+		return fmt.Errorf("usage: asb wt new [BRANCH] [-alias ALIAS] [-from REF]   (BRANCH may be left out inside a worktree)")
 	}
 	branch := args[0]
 	fs.Parse(args[1:])
@@ -168,22 +177,15 @@ func wtNew(t *target, args []string) error {
 		return fmt.Errorf("worktree name: %w", err)
 	}
 	dir := filepath.Join(root, ".worktrees", wname)
-	if _, err := os.Stat(dir); err == nil {
-		return fmt.Errorf("%s already exists (names are normalized, so %q and another branch may collide); use: asb wt %sprepare %s", dir, wname, t.hint(), wname)
-	}
-
-	fmt.Printf("creating worktree %s (branch %s) ...\n", wname, branch)
-	script := t.pre() + fmt.Sprintf(`set -e
-cd %[1]s
-git check-ref-format --branch %[2]s >/dev/null
-EXC=$(git rev-parse --path-format=absolute --git-path info/exclude); mkdir -p "$(dirname "$EXC")"
-for p in /.worktrees/ /.data/; do grep -qxF "$p" "$EXC" 2>/dev/null || echo "$p" >> "$EXC"; done
-if git show-ref --verify --quiet refs/heads/%[2]s; then git worktree add %[3]s %[2]s
-else git worktree add -b %[2]s %[3]s%[4]s; fi
-mkdir -p %[3]s/.data
-`, shq(root), shq(branch), shq(dir), baseArg(*base))
-	if out, err := t.Exec(script); err != nil {
-		return fmt.Errorf("git worktree add failed: %w\n%s", err, out)
+	_, statErr := os.Stat(dir)
+	existing := statErr == nil // running it again prepares the worktree again, so one command does both
+	if existing {
+		fmt.Printf("worktree %s exists; preparing it again ...\n", wname)
+	} else {
+		fmt.Printf("creating worktree %s (branch %s) ...\n", wname, branch)
+		if err := wtCreate(t, root, dir, branch, *base); err != nil {
+			return err
+		}
 	}
 	// The names come after the worktree exists: the domain may be set by the branch's own .asb/worktree.yaml.
 	cfg, err := loadWtConfig(dir, root)
@@ -194,18 +196,34 @@ mkdir -p %[3]s/.data
 		if _, err := t.Pipe([]byte(*alias+"\n"), "bash", "-c", "cat > "+shq(filepath.Join(dir, ".data", "alias"))); err != nil {
 			return err
 		}
+	} else if existing {
+		out, _ := t.Exec("cat " + shq(filepath.Join(dir, ".data", "alias")) + " 2>/dev/null || true")
+		*alias = strings.TrimSpace(out)
 	}
 	env, err := wt.NewEnv(filepath.Base(root), name, cfg.Domain, *alias)
 	if err != nil {
 		return fmt.Errorf("%w\n(the worktree exists at %s)", err, dir)
 	}
-	if _, err := t.Pipe([]byte(env.File()), "bash", "-c", "cat > "+shq(filepath.Join(dir, ".data", "worktree.env"))); err != nil {
-		return err
-	}
 	if err := wtPrepareIn(t, env, dir, cfg); err != nil {
-		return fmt.Errorf("%w\n(the worktree exists at %s; fix the problem and run: asb wt %sprepare %s)", err, dir, t.hint(), env.Name)
+		return fmt.Errorf("%w\n(the worktree exists at %s; fix the problem and run again: asb wt %snew %s)", err, dir, t.hint(), branch)
 	}
 	wtPrepared(env, dir)
+	return nil
+}
+
+func wtCreate(t *target, root, dir, branch, base string) error {
+	script := t.pre() + fmt.Sprintf(`set -e
+cd %[1]s
+git check-ref-format --branch %[2]s >/dev/null
+EXC=$(git rev-parse --path-format=absolute --git-path info/exclude); mkdir -p "$(dirname "$EXC")"
+for p in /.worktrees/ /.data/; do grep -qxF "$p" "$EXC" 2>/dev/null || echo "$p" >> "$EXC"; done
+if git show-ref --verify --quiet refs/heads/%[2]s; then git worktree add %[3]s %[2]s
+else git worktree add -b %[2]s %[3]s%[4]s; fi
+mkdir -p %[3]s/.data
+`, shq(root), shq(branch), shq(dir), baseArg(base))
+	if out, err := t.Exec(script); err != nil {
+		return fmt.Errorf("git worktree add failed: %w\n%s", err, out)
+	}
 	return nil
 }
 
@@ -336,18 +354,6 @@ func wtTarget(t *target, args []string) (wt.Env, string, wtConfig, error) {
 	out, _ := t.Exec("cat " + shq(filepath.Join(dir, ".data", "alias")) + " 2>/dev/null || true")
 	env, err := wt.NewEnv(filepath.Base(root), wname, cfg.Domain, strings.TrimSpace(out))
 	return env, dir, cfg, err
-}
-
-func wtPrepare(t *target, args []string) error {
-	env, dir, cfg, err := wtTarget(t, args)
-	if err != nil {
-		return err
-	}
-	if err := wtPrepareIn(t, env, dir, cfg); err != nil {
-		return err
-	}
-	wtPrepared(env, dir)
-	return nil
 }
 
 func wtPrepared(env wt.Env, dir string) {
