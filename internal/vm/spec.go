@@ -109,6 +109,10 @@ type Spec struct {
 	Autonomy  string    `json:"autonomy,omitempty"` // default for asb run: ask, edits, allowlist, auto or full
 	Upstream  string    `json:"upstream,omitempty"` // proxy the asb proxy uses for this VM: "", "direct" or a proxy URL
 	Allow     []string  `json:"allow"`              // extra allow-list entries (host regex, optional ":port,port")
+	// Providers are the LLM gateways declared in asb.yaml, by name. DefaultProvider is the one "asb run" uses when no
+	// provider is given: SaaS (the vendor, with its OAuth login) or one of Providers.
+	Providers       map[string]Provider `json:"providers,omitempty"`
+	DefaultProvider string              `json:"default_provider,omitempty"`
 	// Agents records what was installed and logged in. LoginWindow names the agent whose login window is open
 	// (the proxy profile is then the permissive login profile); anything non-empty and found later is stale.
 	Agents      map[string]AgentState `json:"agents,omitempty"`
@@ -119,6 +123,27 @@ type Spec struct {
 	BootstrapPending bool      `json:"bootstrap_pending,omitempty"`
 	BootstrapOpen    bool      `json:"bootstrap_open,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
+}
+
+// SaaS names the vendor's own service, the provider that needs no declaration (OAuth login, see asb login).
+const SaaS = "saas"
+
+// ProviderModelKeys are the model aliases Claude Code resolves through ANTHROPIC_DEFAULT_<ALIAS>_MODEL.
+var ProviderModelKeys = []string{"sonnet", "opus", "haiku"}
+
+// DefaultProviderPaths are the only paths a gateway's injection rule lets through unless asb.yaml says otherwise. A
+// gateway's admin API (keys, users, models) is not among them: the key the proxy injects must not be usable there.
+var DefaultProviderPaths = []string{"/v1/messages", "/v1/messages/count_tokens"}
+
+// Provider is an LLM gateway (LiteLLM, for example) that an agent session may use instead of the vendor's SaaS. The
+// VM holds a dummy key for it; the proxy swaps in the real one from KeyFile, which stays on the host.
+type Provider struct {
+	BaseURL string            `json:"base_url"`        // http://HOST, what the agent's ANTHROPIC_BASE_URL is set to
+	Host    string            `json:"host"`            // the host part of BaseURL, lower case
+	KeyFile string            `json:"key_file"`        // absolute path on the host
+	Proxy   string            `json:"proxy,omitempty"` // upstream proxy for this host only ("" = the VM's upstream)
+	Paths   []string          `json:"paths"`           // paths the injection rule lets through
+	Models  map[string]string `json:"models,omitempty"`
 }
 
 // AgentState is what asb knows about one agent in a VM.

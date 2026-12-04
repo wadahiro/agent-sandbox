@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -36,6 +39,18 @@ type ProjectConfig struct {
 	AllowPresets []string `yaml:"allow_presets"`
 	Forwards     []string `yaml:"forwards"`
 	Autonomy     string   `yaml:"autonomy"`
+	// DefaultProvider is "saas" (the default) or the name of one of Providers.
+	DefaultProvider string                    `yaml:"default_provider"`
+	Providers       map[string]ProviderConfig `yaml:"providers"`
+}
+
+// ProviderConfig is one entry of providers: in asb.yaml.
+type ProviderConfig struct {
+	BaseURL string            `yaml:"base_url"`
+	KeyFile string            `yaml:"key_file"`
+	Proxy   string            `yaml:"proxy"`
+	Paths   []string          `yaml:"paths"`
+	Models  map[string]string `yaml:"models"`
 }
 
 // Declared is what asb.yaml asks for, resolved and validated. Runtime state (slot, ports, agents) is not part of it.
@@ -51,6 +66,9 @@ type Declared struct {
 	Upstream  string
 	Tools     []string // helper programs asb up installs into the VM when they are missing
 	Autonomy  string
+	Providers map[string]Provider
+	// DefaultProvider is always set: SaaS or a key of Providers.
+	DefaultProvider string
 }
 
 // KnownTools are the helper programs that asb.yaml may list under tools. They are fetched and verified on the host and
@@ -175,7 +193,120 @@ func (c ProjectConfig) resolve(dir string) (Declared, error) {
 			return d, err
 		}
 	}
+	if err := d.resolveProviders(c, dir); err != nil {
+		return d, err
+	}
 	return d, nil
+}
+
+var providerNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,19}$`)
+
+// modelNameRe is what a model name may contain. It ends up in a shell script inside the VM, so no quoting characters.
+var modelNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$`)
+
+func (d *Declared) resolveProviders(c ProjectConfig, dir string) error {
+	d.DefaultProvider = c.DefaultProvider
+	if d.DefaultProvider == "" {
+		d.DefaultProvider = SaaS
+	}
+	hosts := map[string]string{}
+	for _, name := range sortedKeys(c.Providers) {
+		pc := c.Providers[name]
+		if !providerNameRe.MatchString(name) || name == SaaS {
+			return fmt.Errorf("provider name %q: use lower-case letters, digits and '-' (at most 20), and not %q", name, SaaS)
+		}
+		pv, err := pc.resolve(name, dir, d.Mounts)
+		if err != nil {
+			return err
+		}
+		if other, dup := hosts[pv.Host]; dup {
+			return fmt.Errorf("providers %s and %s use the same host %s", other, name, pv.Host)
+		}
+		hosts[pv.Host] = name
+		if d.Providers == nil {
+			d.Providers = map[string]Provider{}
+		}
+		d.Providers[name] = pv
+	}
+	if d.DefaultProvider != SaaS {
+		if _, ok := d.Providers[d.DefaultProvider]; !ok {
+			return fmt.Errorf("default_provider %q is not declared under providers (use %s or one of: %s)", d.DefaultProvider, SaaS, strings.Join(sortedKeys(c.Providers), ", "))
+		}
+	}
+	return nil
+}
+
+func (pc ProviderConfig) resolve(name, dir string, mounts []Mount) (Provider, error) {
+	var pv Provider
+	u, err := url.Parse(pc.BaseURL)
+	if err != nil || pc.BaseURL == "" {
+		return pv, fmt.Errorf("provider %s: base_url must be a URL like http://gateway.example.com", name)
+	}
+	if u.Scheme == "https" {
+		return pv, fmt.Errorf("provider %s: https gateways are not supported yet (the proxy would have to decrypt them, which needs a new CA); use the gateway's http address", name)
+	}
+	host := strings.ToLower(u.Hostname())
+	switch {
+	case u.Scheme != "http" || host == "":
+		return pv, fmt.Errorf("provider %s: base_url must start with http://", name)
+	case u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/"):
+		return pv, fmt.Errorf("provider %s: base_url must be only http://HOST (no user, path or query), got %q", name, pc.BaseURL)
+	case u.Port() != "" && u.Port() != "80":
+		return pv, fmt.Errorf("provider %s: only port 80 is reachable from the VM, got %q", name, u.Port())
+	case net.ParseIP(host) != nil:
+		return pv, fmt.Errorf("provider %s: use the gateway's name, not an IP address (the proxy routes plain HTTP by Host)", name)
+	}
+	pv.BaseURL, pv.Host = "http://"+host, host
+	if pc.KeyFile == "" {
+		return pv, fmt.Errorf("provider %s: key_file is required (a file on this Mac that holds the gateway's key)", name)
+	}
+	pv.KeyFile = expandPath(dir, pc.KeyFile)
+	if real, err := filepath.EvalSymlinks(pv.KeyFile); err == nil {
+		pv.KeyFile = real
+	}
+	for _, m := range mounts {
+		if pv.KeyFile == m.Path || strings.HasPrefix(pv.KeyFile, m.Path+string(filepath.Separator)) {
+			return pv, fmt.Errorf("provider %s: key_file %s is inside the mount %s, so the VM could read it", name, pv.KeyFile, m.Path)
+		}
+	}
+	if pc.Proxy == "direct" {
+		return pv, fmt.Errorf("provider %s: proxy must be a proxy URL; leave it out to use the VM's upstream", name)
+	}
+	if err := ValidateUpstream(pc.Proxy); err != nil {
+		return pv, fmt.Errorf("provider %s: %w", name, err)
+	}
+	pv.Proxy = pc.Proxy
+	pv.Paths = pc.Paths
+	if len(pv.Paths) == 0 {
+		pv.Paths = append([]string{}, DefaultProviderPaths...)
+	}
+	for _, p := range pv.Paths {
+		if !strings.HasPrefix(p, "/") || strings.Contains(p, "..") || strings.ContainsAny(p, " \t?#") {
+			return pv, fmt.Errorf("provider %s: paths must be absolute without '..', got %q", name, p)
+		}
+	}
+	for _, k := range sortedKeys(pc.Models) {
+		if !slices.Contains(ProviderModelKeys, k) {
+			return pv, fmt.Errorf("provider %s: models: unknown alias %q (known: %s)", name, k, strings.Join(ProviderModelKeys, ", "))
+		}
+		if !modelNameRe.MatchString(pc.Models[k]) {
+			return pv, fmt.Errorf("provider %s: models.%s: %q is not a plain model name", name, k, pc.Models[k])
+		}
+		if pv.Models == nil {
+			pv.Models = map[string]string{}
+		}
+		pv.Models[k] = pc.Models[k]
+	}
+	return pv, nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	var ks []string
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
 }
 
 // splitMount splits "host" or "host:guest" and checks the guest path.
@@ -311,6 +442,7 @@ func (p Project) NewSpec(slot int) Spec {
 func (s *Spec) Apply(d Declared) {
 	s.Name, s.VMType, s.CPUs, s.MemoryGiB = d.Name, d.VMType, d.CPUs, d.MemoryGiB
 	s.Mounts, s.Forwards, s.Allow, s.Autonomy, s.Upstream = d.Mounts, d.Forwards, d.Allow, d.Autonomy, d.Upstream
+	s.Providers, s.DefaultProvider = d.Providers, d.DefaultProvider
 }
 
 // Change says how much of a running VM an edit of asb.yaml touches.
@@ -364,6 +496,12 @@ func PlanFor(stored Spec, d Declared) Plan {
 	}
 	if stored.Autonomy != d.Autonomy {
 		raise(ProfileOnly, "autonomy changed")
+	}
+	if !reflect.DeepEqual(emptyIfNil(stored.Providers), emptyIfNil(d.Providers)) {
+		raise(ProfileOnly, "providers changed")
+	}
+	if effectiveDefaultProvider(stored.DefaultProvider) != d.DefaultProvider {
+		raise(ProfileOnly, "default_provider changed")
 	}
 	return p
 }
@@ -521,4 +659,19 @@ func presetNamesList() string {
 	}
 	sort.Strings(n)
 	return strings.Join(n, ", ")
+}
+
+func emptyIfNil(m map[string]Provider) map[string]Provider {
+	if m == nil {
+		return map[string]Provider{}
+	}
+	return m
+}
+
+// effectiveDefaultProvider reads a VM stored before providers existed as SaaS.
+func effectiveDefaultProvider(s string) string {
+	if s == "" {
+		return SaaS
+	}
+	return s
 }

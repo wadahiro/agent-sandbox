@@ -360,3 +360,92 @@ func TestTwoMountsMustNotShareAMountPoint(t *testing.T) {
 		t.Error("two mounts at the same path in the VM must be refused")
 	}
 }
+
+const litellmYAML = `providers:
+  litellm:
+    base_url: http://Gateway.Example.com
+    key_file: ~/litellm.key
+    proxy: http://localhost:11081
+    models: {sonnet: team-sonnet}
+`
+
+func TestProviderIsResolvedAndDefaultsToSaaS(t *testing.T) {
+	_, dir := projectEnv(t, litellmYAML)
+	p, err := LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pv := p.Providers["litellm"]
+	home, _ := os.UserHomeDir()
+	if pv.BaseURL != "http://gateway.example.com" || pv.Host != "gateway.example.com" || pv.KeyFile != filepath.Join(home, "litellm.key") ||
+		pv.Proxy != "http://localhost:11081" || pv.Models["sonnet"] != "team-sonnet" {
+		t.Errorf("%+v", pv)
+	}
+	if strings.Join(pv.Paths, " ") != "/v1/messages /v1/messages/count_tokens" {
+		t.Errorf("a gateway's admin API must stay closed by default: %v", pv.Paths)
+	}
+	if p.DefaultProvider != SaaS {
+		t.Errorf("default provider %q", p.DefaultProvider)
+	}
+}
+
+func TestProviderMistakesAreRefused(t *testing.T) {
+	for name, c := range map[string]struct{ yaml, want string }{
+		"https":        {"providers:\n  g: {base_url: 'https://gw.example.com', key_file: /k}\n", "https gateways are not supported"},
+		"path":         {"providers:\n  g: {base_url: 'http://gw.example.com/anthropic', key_file: /k}\n", "only http://HOST"},
+		"port":         {"providers:\n  g: {base_url: 'http://gw.example.com:8080', key_file: /k}\n", "only port 80"},
+		"ip":           {"providers:\n  g: {base_url: 'http://10.1.2.3', key_file: /k}\n", "not an IP address"},
+		"no key":       {"providers:\n  g: {base_url: 'http://gw.example.com'}\n", "key_file is required"},
+		"saas name":    {"providers:\n  saas: {base_url: 'http://gw.example.com', key_file: /k}\n", "provider name"},
+		"bad name":     {"providers:\n  Bad_Name: {base_url: 'http://gw.example.com', key_file: /k}\n", "provider name"},
+		"proxy direct": {"providers:\n  g: {base_url: 'http://gw.example.com', key_file: /k, proxy: direct}\n", "must be a proxy URL"},
+		"bad path":     {"providers:\n  g: {base_url: 'http://gw.example.com', key_file: /k, paths: ['/v1/../key']}\n", "without '..'"},
+		"bad alias":    {"providers:\n  g: {base_url: 'http://gw.example.com', key_file: /k, models: {gpt: x}}\n", "unknown alias"},
+		"bad model":    {"providers:\n  g: {base_url: 'http://gw.example.com', key_file: /k, models: {sonnet: 'a b;rm'}}\n", "not a plain model name"},
+		"unknown key":  {"providers:\n  g: {base_url: 'http://gw.example.com', key_file: /k, token: x}\n", "token"},
+		"undeclared":   {"default_provider: nope\n", "not declared"},
+		"same host": {"providers:\n  a: {base_url: 'http://gw.example.com', key_file: /k}\n  b: {base_url: 'http://GW.example.com', key_file: /k}\n",
+			"same host"},
+	} {
+		_, dir := projectEnv(t, c.yaml)
+		if _, err := LoadProject(dir); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: got %v, want an error containing %q", name, err, c.want)
+		}
+	}
+}
+
+func TestProviderKeyFileMustNotBeInsideAMount(t *testing.T) {
+	root, dir := projectEnv(t, "")
+	repo := filepath.Join(root, "repo")
+	mkdirs(t, repo)
+	yaml := "mounts: [" + repo + "]\nproviders:\n  g: {base_url: 'http://gw.example.com', key_file: " + repo + "/secrets/key}\n"
+	if err := os.WriteFile(filepath.Join(dir, ProjectFile), []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadProject(dir); err == nil || !strings.Contains(err.Error(), "the VM could read it") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestChangingProvidersOnlyReloadsTheProxy(t *testing.T) {
+	_, dir := projectEnv(t, "")
+	stored, d := declared(t, dir)
+	d.Providers = map[string]Provider{"litellm": {BaseURL: "http://gw.example.com", Host: "gw.example.com", KeyFile: "/k", Paths: DefaultProviderPaths}}
+	if p := PlanFor(stored, d); p.Change != ProfileOnly {
+		t.Errorf("new provider: %+v", p)
+	}
+	stored.Apply(d)
+	if p := PlanFor(stored, d); p.Change != Unchanged {
+		t.Errorf("after applying: %+v", p)
+	}
+	d.DefaultProvider = "litellm"
+	if p := PlanFor(stored, d); p.Change != ProfileOnly {
+		t.Errorf("default provider: %+v", p)
+	}
+	// a VM stored before providers existed has no default and reads as SaaS
+	old, d2 := declared(t, dir)
+	old.DefaultProvider = ""
+	if p := PlanFor(old, d2); p.Change != Unchanged {
+		t.Errorf("old VM: %+v", p)
+	}
+}
