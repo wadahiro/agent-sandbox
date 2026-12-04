@@ -215,6 +215,7 @@ func cmdUp(args []string) error {
 	if proj != nil {
 		ensureTools(spec, proj.Tools)
 	}
+	prepareClaudeCommands(spec)
 	restorePublished(spec)
 	if err := startWatcher(spec); err != nil {
 		fmt.Fprintf(os.Stderr, "asb: could not start the edge watcher: %v\n", err)

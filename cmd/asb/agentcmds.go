@@ -48,6 +48,16 @@ func runningSpec(name string) (vm.Spec, error) {
 
 // applyProfile writes the proxy profile that matches the VM's state (normal or login window) and reloads the proxy.
 func applyProfile(spec vm.Spec) error {
+	if err := ensureProviderDummies(spec); err != nil {
+		return err
+	}
+	for _, n := range providerNames(spec) {
+		if err := providerKeyProblem(spec.Providers[n]); err != nil {
+			fmt.Fprintf(os.Stderr, "asb: provider %s: %v\n", n, err)
+		} else {
+			warnLooseKeyFile(n, spec.Providers[n])
+		}
+	}
 	pc, err := spec.Profile()
 	if err != nil {
 		return err
@@ -157,6 +167,9 @@ func cmdInstall(args []string) error {
 			return err
 		}
 		fmt.Printf("installed %s %s\n", a, ver)
+		if a == "claude" {
+			prepareClaudeCommands(spec)
+		}
 	}
 	return nil
 }
@@ -495,6 +508,8 @@ func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	autonomy := fs.String("autonomy", "", "how far the agent may act without asking: ask, edits, allowlist, auto, full (default: the VM's setting, else ask)")
 	fs.StringVar(autonomy, "a", "", "short for -autonomy")
+	provider := fs.String("provider", "", "which provider Claude Code talks to: saas or a name under providers: in asb.yaml (default: the VM's default_provider, else saas)")
+	fs.StringVar(provider, "p", "", "short for -provider")
 	name, rest, err := needName(fs, args)
 	if err != nil {
 		return err
@@ -524,7 +539,31 @@ func cmdRun(args []string) error {
 	if err := healStaleLoginWindow(&spec); err != nil {
 		return err
 	}
-	if !spec.Agents[agent].LoggedIn {
+	if agent != "claude" && *provider != "" && *provider != vm.SaaS {
+		return fmt.Errorf("providers are for Claude Code only; %s uses its own login", agent)
+	}
+	if *provider == "" {
+		*provider = spec.DefaultProvider
+	}
+	if *provider == "" {
+		*provider = vm.SaaS
+	}
+	if agent == "claude" {
+		if *provider != vm.SaaS {
+			pv, ok := spec.Providers[*provider]
+			if !ok {
+				return fmt.Errorf("unknown provider %q (declared: %s; or use %s)", *provider, strings.Join(providerNames(spec), ", "), vm.SaaS)
+			}
+			if !spec.Agents[agent].Installed {
+				return fmt.Errorf("claude is not installed in this VM; run: asb install %s claude", name)
+			}
+			if err := providerKeyProblem(pv); err != nil {
+				return fmt.Errorf("provider %s: %w", *provider, err)
+			}
+		} else if !spec.Agents[agent].LoggedIn {
+			return fmt.Errorf("%s is not logged in; run: asb install %s %s && asb login %s %s (or use a provider from asb.yaml: asb run -provider NAME)", agent, name, agent, name, agent)
+		}
+	} else if !spec.Agents[agent].LoggedIn {
 		return fmt.Errorf("%s is not logged in; run: asb install %s %s && asb login %s %s", agent, name, agent, name, agent)
 	}
 	if agent == "codex" {
@@ -551,7 +590,7 @@ func cmdRun(args []string) error {
 		return err
 	}
 	if agent == "claude" {
-		if err := syncClaudeConfig(spec.Instance()); err != nil {
+		if err := syncClaudeConfig(spec); err != nil {
 			return err
 		}
 		// Appended last: --allowedTools takes a variable number of values and would swallow a following prompt.
@@ -574,10 +613,9 @@ func cmdRun(args []string) error {
 	var script string
 	switch agent {
 	case "claude":
+		// The environment lives in the claude-PROVIDER command, so that typing it inside the VM behaves the same.
 		script = `cd "$1" 2>/dev/null || cd "$HOME"; shift
-eval "$("$HOME/.local/bin/asb-wt-env")"
-export ASB_PROJECT="$ASB_PROJECT" PATH="$HOME/.local/share/mise/shims:$PATH" CLAUDE_CONFIG_DIR="$HOME/.asb/claude" NODE_EXTRA_CA_CERTS="$HOME/.asb/ca.pem" DISABLE_AUTOUPDATER=1
-exec "$HOME/.local/bin/claude" "$@"`
+exec "$HOME/.local/bin/` + claudeWrapperName(*provider) + `" "$@"`
 	case "codex":
 		script = `cd "$1" 2>/dev/null || cd "$HOME"; shift
 eval "$("$HOME/.local/bin/asb-wt-env")"
@@ -627,7 +665,8 @@ func hasModelFlag(args []string) bool {
 // syncClaudeConfig installs the shared "advisor" subagent (a stronger model the default one consults) into the VM's
 // Claude config directory. It carries no model names, so it works with every provider configuration; the "opus" alias
 // resolves through the provider's own settings. User edits to CLAUDE.md are kept: only one import line is ensured.
-func syncClaudeConfig(instance string) error {
+func syncClaudeConfig(spec vm.Spec) error {
+	instance := spec.Instance()
 	if _, err := lima.Pipe(instance, advisorAgent, "bash", "-c", `set -e
 D="$HOME/.asb/claude"; mkdir -p "$D/agents" "$D/asb"
 cat > "$D/agents/advisor.md"
@@ -652,14 +691,14 @@ touch "$D/CLAUDE.md"; grep -qxF '@asb/guidance.md' "$D/CLAUDE.md" || printf '\n@
 	if _, err := lima.Pipe(instance, settingsDefaults, "python3", "-c", mergeSettingsPy); err != nil {
 		return err
 	}
-	return nil
+	return syncProviders(spec)
 }
 
 // mergeSettingsPy reads default settings on stdin and adds whatever is missing to settings.json: scalar keys only if
 // absent, lists are unioned. Existing user choices are never removed or changed.
 const mergeSettingsPy = `
 import json, os, sys
-p = os.path.expanduser("~/.asb/claude/settings.json")
+p = os.path.expanduser(sys.argv[1] if len(sys.argv) > 1 else "~/.asb/claude/settings.json")
 new = json.load(sys.stdin)
 try:
     cur = json.load(open(p))

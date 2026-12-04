@@ -20,7 +20,7 @@ commands:
   wt [-vm NAME] new|up|stop|rm|ls|sync   worktree environments on this machine or in a VM (run inside the repository)
   allow NAME [-preset P] [-remove] [REGEX[:ports]...]   show or change the VM's allow list (applied immediately)
   login NAME AGENT      open a login window, log in inside the VM, move the real credentials to the host
-  run NAME [-a ask|edits|allowlist|auto|full] AGENT [...]   run claude or codex in the VM with dummy credentials (the proxy injects the real ones)
+  run NAME [-a ask|edits|allowlist|auto|full] [-p saas|PROVIDER] AGENT [...]   run claude or codex in the VM with dummy credentials (the proxy injects the real ones); -p picks a gateway declared in asb.yaml
   shell NAME [cmd...]   open a shell (or run a command) in the VM
   ls                    list the VMs asb manages
   doctor NAME [-boot]   verify the isolation of a running VM (-boot: also probe the boot window, ~4 min)
