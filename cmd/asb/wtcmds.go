@@ -26,6 +26,9 @@ type wtConfig struct {
 	Entry        string   `yaml:"entry"`         // service that answers on 80/443; default: the one publishing 443, else 80
 	Init         string   `yaml:"init"`          // script run in the worktree before compose up (must be idempotent)
 	EnvFiles     []string `yaml:"env_files"`     // relative to the worktree; default: the .env beside the first compose file
+	// Env are variables for this worktree's compose project, after the env files, for example SSO_FQDN: sso.${WT_DOMAIN}.
+	// ${WT_NAME}, ${WT_DOMAIN} and ${COMPOSE_PROJECT_NAME} are expanded.
+	Env map[string]string `yaml:"env"`
 }
 
 // composeEnvFilesShell is shell code, to run in a worktree's directory, that sets COMPOSE_ENV_FILES the way
@@ -193,6 +196,16 @@ mkdir -p %[3]s/.data
 // wtBringUp runs init, derives the compose override, starts the project, registers it with the edge router and syncs.
 func wtBringUp(t *target, env wt.Env, dir string, cfg wtConfig) error {
 	if err := t.syncWtEnv(); err != nil {
+		return err
+	}
+	// Rewritten on every start: the project may have changed its variables since the worktree was created. It is
+	// replaced in one rename because asb-wt-env reads it at every prompt.
+	body, err := env.FileWith(cfg.Env)
+	if err != nil {
+		return fmt.Errorf(".asb/worktree.yaml: %w", err)
+	}
+	wenv := shq(filepath.Join(dir, ".data", "worktree.env"))
+	if _, err := t.Pipe([]byte(body), "bash", "-c", "cat > "+wenv+".tmp && mv -f "+wenv+".tmp "+wenv); err != nil {
 		return err
 	}
 	exists := func(f string) bool {

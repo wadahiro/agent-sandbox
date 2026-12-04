@@ -50,6 +50,62 @@ func (e Env) File() string {
 	return fmt.Sprintf("COMPOSE_PROJECT_NAME=%s\nWT_NAME=%s\nWT_DOMAIN=%s\n", e.Project, e.Name, e.Domain)
 }
 
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// reservedEnvPrefixes and reservedEnv are names a project's worktree.yaml may not set: the ones asb writes itself,
+// and the ones that change how a shell or a program starts. worktree.env is read by compose and also sourced by
+// asb-wt-env, so a name here would reach both.
+var (
+	reservedEnvPrefixes = []string{"COMPOSE_", "WT_", "ASB_", "LD_", "DYLD_", "BASH_"}
+	reservedEnv         = []string{"PATH", "HOME", "SHELL", "ENV", "IFS", "PS4", "PROMPT_COMMAND", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT"}
+)
+
+// CheckEnvVar says whether worktree.yaml may set name to value.
+func CheckEnvVar(name, value string) error {
+	if !envName.MatchString(name) {
+		return fmt.Errorf("env: %q is not a variable name", name)
+	}
+	for _, p := range reservedEnvPrefixes {
+		if strings.HasPrefix(name, p) {
+			return fmt.Errorf("env: %s is managed by asb (names starting with %s)", name, p)
+		}
+	}
+	for _, r := range reservedEnv {
+		if name == r {
+			return fmt.Errorf("env: %s changes how programs start and cannot be set here", name)
+		}
+	}
+	if strings.ContainsAny(value, "'\n\r\x00") {
+		return fmt.Errorf("env: the value of %s must be one line without a single quote", name)
+	}
+	return nil
+}
+
+// Expand replaces ${WT_NAME}, ${WT_DOMAIN} and ${COMPOSE_PROJECT_NAME} in s. Anything else is left as it is.
+func (e Env) Expand(s string) string {
+	return strings.NewReplacer("${WT_NAME}", e.Name, "${WT_DOMAIN}", e.Domain, "${COMPOSE_PROJECT_NAME}", e.Project).Replace(s)
+}
+
+// FileWith is File plus the project's own variables, for example SSO_FQDN: sso.${WT_DOMAIN}. The values are expanded
+// here and written in single quotes, which compose reads literally and a shell does not interpret.
+func (e Env) FileWith(extra map[string]string) (string, error) {
+	var b strings.Builder
+	b.WriteString(e.File())
+	names := make([]string, 0, len(extra))
+	for n := range extra {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		v := e.Expand(extra[n])
+		if err := CheckEnvVar(n, v); err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "%s='%s'\n", n, v)
+	}
+	return b.String(), nil
+}
+
 // Port is one published port of a compose service, as printed by `docker compose config --format json`.
 type Port struct {
 	Target    int

@@ -84,6 +84,21 @@ providers:
 - `env:` values are visible to everything in the VM, so they are not for secrets. The variables asb sets itself (`ANTHROPIC_BASE_URL`, the dummy key, the config directory, proxy and CA settings, `PATH`, `LD_*`, `NODE_*`) are refused. Model discovery asks the gateway for `/v1/models`, which `paths` must then allow.
 - `asb up` applies a changed `providers:` without restarting the VM. `https` gateways are not supported yet.
 
+## Worktrees with their own compose project
+
+Inside a repository that is mounted read-write, `asb wt -vm dev new BRANCH` adds a git worktree under `.worktrees/`, starts its compose project (`asb wt up` starts it later, `-no-up` creates the worktree only) and routes `*.BRANCH.REPO.localhost` to it through the always-on router. Host ports are dropped from the project so that worktrees run side by side. A repository describes what asb cannot guess in `.asb/worktree.yaml`; the copy in the worktree is read first, so a branch can bring its own:
+
+```yaml
+compose_files: [deployer/local/docker-compose.yml]   # relative to the worktree; default: compose.yaml / docker-compose.yml at its root
+entry: load-balancer                                 # the service that publishes 80/443 (default: the one that publishes 443)
+init: .asb/init.sh                                   # runs in the worktree before compose up; must be idempotent (copy secrets here)
+env_files: [deployer/local/.env]                     # default: the .env beside the first compose file
+env:                                                 # variables of this worktree, after the env files
+  SSO_FQDN: sso.${WT_DOMAIN}                         # ${WT_NAME}, ${WT_DOMAIN} and ${COMPOSE_PROJECT_NAME} are expanded
+```
+
+`env:` values are written to `.data/worktree.env` in single quotes. Names asb or the shell depend on (`COMPOSE_*`, `WT_*`, `ASB_*`, `PATH`, `LD_*`, `DOCKER_HOST`, ...) are refused. The files that `.gitignore` leaves out of a fresh checkout (secrets, generated certificates) are not in a worktree: have `init` copy or create them.
+
 ## Known limits
 
 - A writable mount is trusted by the host: files the agent writes there (`.git/config`, git hooks, `mise.toml`, ...) may later be used by tools running on the host.

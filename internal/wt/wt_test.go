@@ -165,3 +165,58 @@ func TestEnvFilesFollowComposesOwnDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestFileWithExpandsAndQuotesTheProjectsVariables(t *testing.T) {
+	e, _ := NewEnv("myapp", "TICKET-1234_local-env")
+	got, err := e.FileWith(map[string]string{
+		"SSO_FQDN": "sso.${WT_DOMAIN}", "REALM": "${WT_NAME}-realm", "KEEP": "${OTHER}", "http_proxy": "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"COMPOSE_PROJECT_NAME=myapp-ticket-1234-local-env\n", "WT_DOMAIN=ticket-1234-local-env.myapp.localhost\n",
+		"SSO_FQDN='sso.ticket-1234-local-env.myapp.localhost'\n", "REALM='ticket-1234-local-env-realm'\n",
+		"KEEP='${OTHER}'\n", // not ours: left for compose
+		"http_proxy=''\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Index(got, "COMPOSE_PROJECT_NAME") > strings.Index(got, "SSO_FQDN") {
+		t.Error("asb's own names come first")
+	}
+	plain, err := e.FileWith(nil)
+	if err != nil || plain != e.File() {
+		t.Errorf("without variables the file is what it always was: %q %v", plain, err)
+	}
+}
+
+func TestEnvVariablesThatWouldBreakOutOrHijackAreRefused(t *testing.T) {
+	for name, c := range map[string][2]string{
+		"asb's own":     {"WT_DOMAIN", "x"},
+		"compose's":     {"COMPOSE_FILE", "x"},
+		"loader":        {"LD_PRELOAD", "/tmp/x.so"},
+		"path":          {"PATH", "/tmp"},
+		"docker":        {"DOCKER_HOST", "tcp://x"},
+		"bad name":      {"1ABC", "x"},
+		"quote":         {"A", "it's"},
+		"newline":       {"A", "a\nB=c"},
+		"command subst": {"A", "$(id)"}, // fine on its own: it is quoted, see below
+	} {
+		err := CheckEnvVar(c[0], c[1])
+		if name == "command subst" {
+			if err != nil {
+				t.Errorf("a quoted value is literal and may contain $: %v", err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("%s: %s=%q must be refused", name, c[0], c[1])
+		}
+	}
+	if err := CheckEnvVar("SSO_FQDN", "sso.example.com"); err != nil {
+		t.Error(err)
+	}
+}
