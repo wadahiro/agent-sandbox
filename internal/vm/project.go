@@ -51,6 +51,7 @@ type ProviderConfig struct {
 	Proxy   string            `yaml:"proxy"`
 	Paths   []string          `yaml:"paths"`
 	Models  map[string]string `yaml:"models"`
+	Env     map[string]string `yaml:"env"`
 }
 
 // Declared is what asb.yaml asks for, resolved and validated. Runtime state (slot, ports, agents) is not part of it.
@@ -297,7 +298,50 @@ func (pc ProviderConfig) resolve(name, dir string, mounts []Mount) (Provider, er
 		}
 		pv.Models[k] = pc.Models[k]
 	}
+	for _, k := range sortedKeys(pc.Env) {
+		if err := checkProviderEnv(k, pc.Env[k]); err != nil {
+			return pv, fmt.Errorf("provider %s: env: %w", name, err)
+		}
+		if pv.Env == nil {
+			pv.Env = map[string]string{}
+		}
+		pv.Env[k] = pc.Env[k]
+	}
 	return pv, nil
+}
+
+var envNameRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+
+// reservedEnv are the variables asb sets itself (the gateway's address, the dummy key, the config directory, the
+// CA) or that decide how a program is loaded or which proxy it uses. Letting asb.yaml set them would let one line
+// undo what keeps the real key and the proxy in place.
+var reservedEnv = map[string]string{
+	"ANTHROPIC_BASE_URL": "base_url", "ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": "",
+	"ANTHROPIC_DEFAULT_SONNET_MODEL": "models.sonnet", "ANTHROPIC_DEFAULT_OPUS_MODEL": "models.opus", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "models.haiku",
+	"CLAUDE_CONFIG_DIR": "", "NODE_EXTRA_CA_CERTS": "", "DISABLE_AUTOUPDATER": "", "ASB_PROJECT": "",
+	"PATH": "", "HOME": "", "SHELL": "", "BASH_ENV": "", "ENV": "", "IFS": "", "PS4": "", "PROMPT_COMMAND": "",
+	"HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "", "NO_PROXY": "", "SSL_CERT_FILE": "", "SSL_CERT_DIR": "",
+}
+
+func checkProviderEnv(k, v string) error {
+	if !envNameRe.MatchString(k) {
+		return fmt.Errorf("%q is not a variable name (upper case letters, digits and _)", k)
+	}
+	if use, bad := reservedEnv[k]; bad {
+		if use != "" {
+			return fmt.Errorf("%s is set from %s; do not list it here", k, use)
+		}
+		return fmt.Errorf("%s is managed by asb and cannot be set here", k)
+	}
+	for _, pre := range []string{"LD_", "DYLD_", "NODE_", "BASH_FUNC_"} {
+		if strings.HasPrefix(k, pre) {
+			return fmt.Errorf("%s changes how programs are loaded and cannot be set here", k)
+		}
+	}
+	if strings.ContainsAny(v, "\x00\n\r") {
+		return fmt.Errorf("the value of %s must be one line", k)
+	}
+	return nil
 }
 
 func sortedKeys[V any](m map[string]V) []string {

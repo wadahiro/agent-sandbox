@@ -144,6 +144,7 @@ type Provider struct {
 	Proxy   string            `json:"proxy,omitempty"` // upstream proxy for this host only ("" = the VM's upstream)
 	Paths   []string          `json:"paths"`           // paths the injection rule lets through
 	Models  map[string]string `json:"models,omitempty"`
+	Env     map[string]string `json:"env,omitempty"` // more variables for sessions on this provider (not secrets: the VM sees them)
 }
 
 // AgentState is what asb knows about one agent in a VM.

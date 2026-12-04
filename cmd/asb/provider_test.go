@@ -12,7 +12,8 @@ import (
 
 func litellmProvider() *vm.Provider {
 	return &vm.Provider{BaseURL: "http://gw.example.com", Host: "gw.example.com", KeyFile: "/k",
-		Models: map[string]string{"sonnet": "team-sonnet", "haiku": "team'haiku"}}
+		Models: map[string]string{"sonnet": "team-sonnet", "haiku": "team'haiku"},
+		Env:    map[string]string{"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1", "TEAM_NOTE": "it's fine"}}
 }
 
 func TestSaaSWrapperKeepsTheOriginalDirectoryAndSetsNoGateway(t *testing.T) {
@@ -39,6 +40,8 @@ func TestGatewayWrapperUsesItsOwnDirectoryAndTheDummyKey(t *testing.T) {
 		"ANTHROPIC_DEFAULT_SONNET_MODEL='team-sonnet'",
 		`ANTHROPIC_DEFAULT_HAIKU_MODEL='team'\''haiku'`,
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+		"export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'",
+		`export TEAM_NOTE='it'\''s fine'`,
 	} {
 		if !strings.Contains(w, want) {
 			t.Errorf("missing %q in:\n%s", want, w)

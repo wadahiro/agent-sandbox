@@ -491,3 +491,31 @@ func TestProviderReachesTheProfileAlongsideSaaS(t *testing.T) {
 		t.Errorf("%+v", pc)
 	}
 }
+
+func TestProviderEnvIsValidatedAndReserved(t *testing.T) {
+	_, dir := projectEnv(t, "providers:\n  g:\n    base_url: http://gw.example.com\n    key_file: /k\n    env:\n      CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1'\n      ANTHROPIC_SMALL_FAST_MODEL: small\n")
+	p, err := LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Providers["g"].Env; got["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] != "1" || got["ANTHROPIC_SMALL_FAST_MODEL"] != "small" {
+		t.Errorf("%v", got)
+	}
+	for name, c := range map[string]struct{ env, want string }{
+		"the dummy key":    {"ANTHROPIC_AUTH_TOKEN: x", "managed by asb"},
+		"api key":          {"ANTHROPIC_API_KEY: x", "managed by asb"},
+		"the gateway":      {"ANTHROPIC_BASE_URL: http://evil.example.com", "set from base_url"},
+		"a model alias":    {"ANTHROPIC_DEFAULT_SONNET_MODEL: x", "set from models.sonnet"},
+		"config dir":       {"CLAUDE_CONFIG_DIR: /tmp/x", "managed by asb"},
+		"a proxy":          {"HTTPS_PROXY: http://evil.example.com", "managed by asb"},
+		"the loader":       {"LD_PRELOAD: /tmp/x.so", "how programs are loaded"},
+		"node options":     {"NODE_OPTIONS: --require=/tmp/x.js", "how programs are loaded"},
+		"lower case":       {"foo: x", "not a variable name"},
+		"a multi-line one": {"FOO: \"a\\nb\"", "one line"},
+	} {
+		_, dir := projectEnv(t, "providers:\n  g:\n    base_url: http://gw.example.com\n    key_file: /k\n    env: {"+c.env+"}\n")
+		if _, err := LoadProject(dir); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: got %v, want an error containing %q", name, err, c.want)
+		}
+	}
+}

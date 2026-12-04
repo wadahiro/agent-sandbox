@@ -49,6 +49,9 @@ func claudeWrapper(vmName, provider string, pv *vm.Provider, dummy string) strin
 				fmt.Fprintf(&b, "export ANTHROPIC_DEFAULT_%s_MODEL=%s\n", strings.ToUpper(k), shq(m))
 			}
 		}
+		for _, k := range sortedKeys(pv.Env) {
+			fmt.Fprintf(&b, "export %s=%s\n", k, shq(pv.Env[k]))
+		}
 	}
 	b.WriteString("exec \"$HOME/.local/bin/claude\" \"$@\"\n")
 	return b.String()
@@ -71,6 +74,15 @@ func warnLooseKeyFile(name string, pv vm.Provider) {
 	if info, err := os.Stat(pv.KeyFile); err == nil && info.Mode().Perm()&0o077 != 0 {
 		fmt.Fprintf(os.Stderr, "asb: provider %s: %s is readable by other users (mode %o); run: chmod 600 %s\n", name, pv.KeyFile, info.Mode().Perm(), pv.KeyFile)
 	}
+}
+
+func sortedKeys(m map[string]string) []string {
+	var ks []string
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
 }
 
 func providerNames(spec vm.Spec) []string {
