@@ -272,7 +272,7 @@ func wtBringUp(t *target, env wt.Env, dir string, cfg wtConfig) error {
 		return fmt.Errorf("docker compose up failed: %w\n%s", err, tailLines(out, 40))
 	}
 	// The entry container's real name and networks are asked of docker, never assembled.
-	out, err := t.Exec(pre + fmt.Sprintf(`id=$(docker compose ps -q %s | head -1); [ -n "$id" ] || { echo "entry service %s is not running" >&2; exit 1; }
+	out, err := t.Exec(pre + fmt.Sprintf(`id=$(docker compose ps -q %s 2>/dev/null | head -1); [ -n "$id" ] || { echo "entry service %s is not running" >&2; exit 1; }
 docker inspect --format '{{.Name}} {{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$id"`, shq(entry.Service), entry.Service))
 	if err != nil {
 		return fmt.Errorf("finding the entry container: %w\n%s", err, out)
