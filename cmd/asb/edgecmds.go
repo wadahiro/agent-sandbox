@@ -236,6 +236,10 @@ func edgeAdd(t *target, r Rule) error {
 	for _, o := range rs {
 		if o.key() == r.key() {
 			unlock()
+			if o.Project == r.Project && o.Service == r.Service && o.Target == r.Target {
+				fmt.Printf("%s -> %s (already set)\n", r.key(), r.Project) // so that a start script can run it every time
+				return nil
+			}
 			return fmt.Errorf("%s already points to %s; remove it first (asb edge %srm %s)", r.key(), o.Project, t.hint(), r.key())
 		}
 	}
