@@ -32,8 +32,10 @@ type Env struct {
 	Domain  string // WT_DOMAIN: <wt>.<repo>.localhost
 }
 
-// NewEnv derives the names for a worktree. The repository is part of both names because one VM can hold several.
-func NewEnv(repo, wt string) (Env, error) {
+// NewEnv derives the names for a worktree. The repository is part of the project name because one VM can hold several.
+// domain is the base of the host names ("" = <repo>.localhost); it must end in .localhost so that a project cannot
+// make asb route a real domain to a container.
+func NewEnv(repo, wt, domain string) (Env, error) {
 	r, err := Sanitize(repo)
 	if err != nil {
 		return Env{}, fmt.Errorf("repository name: %w", err)
@@ -42,7 +44,21 @@ func NewEnv(repo, wt string) (Env, error) {
 	if err != nil {
 		return Env{}, fmt.Errorf("worktree name: %w", err)
 	}
-	return Env{Project: r + "-" + w, Name: w, Domain: w + "." + r + ".localhost"}, nil
+	if domain == "" {
+		domain = r + ".localhost"
+	}
+	if err := CheckDomainBase(domain); err != nil {
+		return Env{}, err
+	}
+	return Env{Project: r + "-" + w, Name: w, Domain: w + "." + domain}, nil
+}
+
+// CheckDomainBase accepts a host name below .localhost, such as example.localhost.
+func CheckDomainBase(d string) error {
+	if !strings.HasSuffix(d, ".localhost") || strings.HasPrefix(d, "*") || !ValidHost(d) {
+		return fmt.Errorf("domain %q must be a host name ending in .localhost, for example myapp.localhost", d)
+	}
+	return nil
 }
 
 // File is the content of .data/worktree.env.

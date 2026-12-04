@@ -21,7 +21,7 @@ func TestSanitize(t *testing.T) {
 }
 
 func TestNewEnv(t *testing.T) {
-	e, err := NewEnv("My_App", "feature/x")
+	e, err := NewEnv("My_App", "feature/x", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestEnvFilesFollowComposesOwnDefault(t *testing.T) {
 }
 
 func TestFileWithExpandsAndQuotesTheProjectsVariables(t *testing.T) {
-	e, _ := NewEnv("myapp", "TICKET-1234_local-env")
+	e, _ := NewEnv("myapp", "TICKET-1234_local-env", "")
 	got, err := e.FileWith(map[string]string{
 		"SSO_FQDN": "sso.${WT_DOMAIN}", "REALM": "${WT_NAME}-realm", "KEEP": "${OTHER}", "http_proxy": "",
 	})
@@ -218,5 +218,17 @@ func TestEnvVariablesThatWouldBreakOutOrHijackAreRefused(t *testing.T) {
 	}
 	if err := CheckEnvVar("SSO_FQDN", "sso.example.com"); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestNewEnvDomainBaseReplacesTheRepositoryName(t *testing.T) {
+	e, err := NewEnv("myapp", "TICKET-1234", "example.localhost")
+	if err != nil || e.Domain != "ticket-1234.example.localhost" || e.Project != "myapp-ticket-1234" {
+		t.Fatalf("%+v %v", e, err)
+	}
+	for _, bad := range []string{"example.cloud", "*.localhost", "a b.localhost", "localhost", "evil.localhost.example.com"} {
+		if _, err := NewEnv("r", "w", bad); err == nil {
+			t.Errorf("%q must be refused", bad)
+		}
 	}
 }

@@ -93,10 +93,13 @@ Inside a repository that is mounted read-write, `asb wt -vm dev new BRANCH` adds
 compose_files: [deployer/local/docker-compose.yml]   # relative to the worktree; default: compose.yaml / docker-compose.yml at its root
 entry: load-balancer                                 # the service that publishes 80/443 (default: the one that publishes 443)
 init: .asb/init.sh                                   # runs in the worktree before compose up; must be idempotent (copy secrets here)
+domain: myapp.localhost                              # host names are <name>.<domain>; default: <repo>.localhost; must end in .localhost
 env_files: [deployer/local/.env]                     # default: the .env beside the first compose file
 env:                                                 # variables of this worktree, after the env files
   SSO_FQDN: sso.${WT_DOMAIN}                         # ${WT_NAME}, ${WT_DOMAIN} and ${COMPOSE_PROJECT_NAME} are expanded
 ```
+
+`asb wt new BRANCH -name ALIAS` names the worktree (its directory, compose project and host names) ALIAS instead of a name derived from the branch, so a long branch such as `TICKET-1234_local-env` can be reached as `https://app.ticket-1234.myapp.localhost/`. Two repositories that share a `domain` must not use the same name.
 
 `env:` values are written to `.data/worktree.env` in single quotes. Names asb or the shell depend on (`COMPOSE_*`, `WT_*`, `ASB_*`, `PATH`, `LD_*`, `DOCKER_HOST`, ...) are refused. The files that `.gitignore` leaves out of a fresh checkout (secrets, generated certificates) are not in a worktree: have `init` copy or create them.
 

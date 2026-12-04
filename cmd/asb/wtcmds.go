@@ -25,7 +25,9 @@ type wtConfig struct {
 	ComposeFiles []string `yaml:"compose_files"` // relative to the worktree; default: the usual compose file and its override
 	Entry        string   `yaml:"entry"`         // service that answers on 80/443; default: the one publishing 443, else 80
 	Init         string   `yaml:"init"`          // script run in the worktree before compose up (must be idempotent)
-	EnvFiles     []string `yaml:"env_files"`     // relative to the worktree; default: the .env beside the first compose file
+	// Domain is the base of the worktree's host names: <name>.<domain>. Default: <repo>.localhost. Must end in .localhost.
+	Domain   string   `yaml:"domain"`
+	EnvFiles []string `yaml:"env_files"` // relative to the worktree; default: the .env beside the first compose file
 	// Env are variables for this worktree's compose project, after the env files, for example SSO_FQDN: sso.${WT_DOMAIN}.
 	// ${WT_NAME}, ${WT_DOMAIN} and ${COMPOSE_PROJECT_NAME} are expanded.
 	Env map[string]string `yaml:"env"`
@@ -141,11 +143,12 @@ func wtNew(t *target, args []string) error {
 	fs := flag.NewFlagSet("wt new", flag.ExitOnError)
 	base := fs.String("from", "", "start the new branch from this ref (default: the current HEAD)")
 	noUp := fs.Bool("no-up", false, "create the worktree only; start its compose project later with: asb wt up")
+	alias := fs.String("name", "", "name of the worktree in host names, directory and project (default: derived from the branch)")
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		defer fs.Parse(args[1:])
 	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return fmt.Errorf("usage: asb wt NAME new BRANCH [-from REF] [-no-up]   (run it inside the repository)")
+		return fmt.Errorf("usage: asb wt NAME new BRANCH [-name ALIAS] [-from REF] [-no-up]   (run it inside the repository)")
 	}
 	branch := args[0]
 	fs.Parse(args[1:])
@@ -157,20 +160,20 @@ func wtNew(t *target, args []string) error {
 	if err != nil {
 		return err
 	}
-	env, err := wt.NewEnv(filepath.Base(root), branch)
-	if err != nil {
-		return err
+	name := branch
+	if *alias != "" {
+		name = *alias
 	}
-	dir := filepath.Join(root, ".worktrees", env.Name)
-	cfg, err := loadWtConfig(root)
+	wname, err := wt.Sanitize(name)
 	if err != nil {
-		return err
+		return fmt.Errorf("worktree name: %w", err)
 	}
+	dir := filepath.Join(root, ".worktrees", wname)
 	if _, err := os.Stat(dir); err == nil {
-		return fmt.Errorf("%s already exists (names are normalized, so %q and another branch may collide); use: asb wt %sup %s", dir, env.Name, t.hint(), env.Name)
+		return fmt.Errorf("%s already exists (names are normalized, so %q and another branch may collide; choose another with -name); use: asb wt %sup %s", dir, wname, t.hint(), wname)
 	}
 
-	fmt.Printf("creating worktree %s (branch %s) ...\n", env.Name, branch)
+	fmt.Printf("creating worktree %s (branch %s) ...\n", wname, branch)
 	script := t.pre() + fmt.Sprintf(`set -e
 cd %[1]s
 git check-ref-format --branch %[2]s >/dev/null
@@ -183,15 +186,21 @@ mkdir -p %[3]s/.data
 	if out, err := t.Exec(script); err != nil {
 		return fmt.Errorf("git worktree add failed: %w\n%s", err, out)
 	}
+	// The names come after the worktree exists: the domain may be set by the branch's own .asb/worktree.yaml.
+	cfg, err := loadWtConfig(dir, root)
+	if err != nil {
+		return err
+	}
+	env, err := wt.NewEnv(filepath.Base(root), name, cfg.Domain)
+	if err != nil {
+		return fmt.Errorf("%w\n(the worktree exists at %s)", err, dir)
+	}
 	if _, err := t.Pipe([]byte(env.File()), "bash", "-c", "cat > "+shq(filepath.Join(dir, ".data", "worktree.env"))); err != nil {
 		return err
 	}
 	if *noUp {
 		fmt.Printf("worktree %s created (branch %s); its compose project is not started.\n  directory: %s\n  start it with: asb wt %sup %s\n", env.Name, branch, dir, t.hint(), env.Name)
 		return nil
-	}
-	if cfg, err = loadWtConfig(dir, root); err != nil { // the new worktree's own copy, if its branch has one
-		return err
 	}
 	if err := wtBringUp(t, env, dir, cfg); err != nil {
 		return fmt.Errorf("%w\n(the worktree exists at %s; fix the problem and run: asb wt %sup %s)", err, dir, t.hint(), env.Name)
@@ -317,15 +326,19 @@ func wtTarget(t *target, args []string) (wt.Env, string, wtConfig, error) {
 	if name == "" {
 		return wt.Env{}, "", wtConfig{}, fmt.Errorf("name the worktree (or run this inside it)")
 	}
-	env, err := wt.NewEnv(filepath.Base(root), name)
+	wname, err := wt.Sanitize(name)
+	if err != nil {
+		return wt.Env{}, "", wtConfig{}, fmt.Errorf("worktree name: %w", err)
+	}
+	dir := filepath.Join(root, ".worktrees", wname)
+	if _, err := os.Stat(dir); err != nil {
+		return wt.Env{}, "", wtConfig{}, fmt.Errorf("no worktree %q at %s", wname, dir)
+	}
+	cfg, err := loadWtConfig(dir, root)
 	if err != nil {
 		return wt.Env{}, "", wtConfig{}, err
 	}
-	dir := filepath.Join(root, ".worktrees", env.Name)
-	if _, err := os.Stat(dir); err != nil {
-		return wt.Env{}, "", wtConfig{}, fmt.Errorf("no worktree %q at %s", env.Name, dir)
-	}
-	cfg, err := loadWtConfig(dir, root)
+	env, err := wt.NewEnv(filepath.Base(root), wname, cfg.Domain)
 	return env, dir, cfg, err
 }
 
