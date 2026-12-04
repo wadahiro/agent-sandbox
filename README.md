@@ -48,6 +48,7 @@ upstream: http://localhost:3128      # optional: the host proxy reaches the inte
 allow: ['^github\.com$:443']
 forwards: ["443:443"]               # guest:host
 autonomy: ask
+fs_cache_trim: 10m                  # optional, default off: see "Known limits"
 ```
 
 ```sh
@@ -105,5 +106,6 @@ env:                                                 # variables of this worktre
 - In flag mode (`asb up NAME -mount ...`) mounts and forwards are fixed when the VM is created. Declare the VM in an `asb.yaml` instead (see below) to change them later. asb forwards nothing to the host unless you pass `-forward guest:host`. Host ports >= 1024 listen on 127.0.0.1 only. macOS lets an unprivileged process bind a port below 1024 only on the wildcard address, so `-forward 443:443` makes the VM's port reachable from your network as well (asb warns). A host port can be owned by one VM at a time; `asb up` refuses a port that another VM or process already uses.
 - Run one VM per machine for now. The edge router (`asb-edge`) lives inside each VM and owns the VM's ports 80 and 443, and a host port can be owned by one VM at a time, so two VMs cannot both be reached on host 443. Each VM also keeps its own Docker image cache, so extra VMs duplicate images and downloads. Use one VM with a compose project per worktree; add a VM only when you need a separate allow list.
 - A compose stack that runs its own reverse proxy cannot publish ports 80/443 inside the VM, because `asb-edge` already holds them. Override the stack's `ports` (compose `ports: !reset []`) and route its host names with `asb edge add HOST:443 PROJECT/SERVICE:443`; `asb-edge` passes TLS through by SNI. The VM runs rootless Docker, so a container that reads the Docker socket needs `$XDG_RUNTIME_DIR/docker.sock` mounted at `/var/run/docker.sock`.
+- A mounted directory that a build reads in bulk (a Maven repository) can exhaust the Mac's file-descriptor and vnode tables ("too many open files in system" in other host tools): with virtiofs the host holds an entry for every inode the VM caches. `fs_cache_trim: 10m` installs a timer in the VM that drops its cached directory entries and inodes at that interval (the VM restarts once to get it), at the cost of slower directory walks right after. Raising `kern.maxvnodes` on the Mac is the other lever.
 - Codex has no provider setting: it uses its own login (`asb login NAME codex`).
 - A gateway's key is used by every process in the VM that holds the dummy key, on the allowed paths: a budget on the gateway side is the limit.

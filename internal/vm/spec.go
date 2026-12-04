@@ -111,6 +111,8 @@ type Spec struct {
 	Allow     []string  `json:"allow"`              // extra allow-list entries (host regex, optional ":port,port")
 	// Providers are the LLM gateways declared in asb.yaml, by name. DefaultProvider is the one "asb run" uses when no
 	// provider is given: SaaS (the vendor, with its OAuth login) or one of Providers.
+	// FSCacheTrimSec is the interval of the timer that drops the guest's inode caches (0 = none).
+	FSCacheTrimSec  int                 `json:"fs_cache_trim_sec,omitempty"`
 	Providers       map[string]Provider `json:"providers,omitempty"`
 	DefaultProvider string              `json:"default_provider,omitempty"`
 	// Agents records what was installed and logged in. LoginWindow names the agent whose login window is open
@@ -339,12 +341,26 @@ func (s Spec) LimaYAML() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	fscache, err := s.FSCacheScript()
+	if err != nil {
+		return nil, err
+	}
 	out, err := render("lima.yaml.tmpl", struct {
 		Spec
-		Lockdown, Bootstrap, Apply, UserDocker string
-		VMTypeName, MountTypeName              string
-	}{s, lockdown, bootstrap, apply, userdocker, s.EffectiveVMType(), s.MountType()})
+		Lockdown, Bootstrap, Apply, UserDocker, FSCache string
+		VMTypeName, MountTypeName                       string
+	}{s, lockdown, bootstrap, apply, userdocker, fscache, s.EffectiveVMType(), s.MountType()})
 	return []byte(out), err
+}
+
+// FSCacheProvisionIndex is the position of the cache-trim script among the provision entries of the Lima definition.
+// It is the last one, so an instance created before it existed gets it by setting that index (see LimaEditArgs).
+const FSCacheProvisionIndex = 5
+
+// FSCacheScript renders the provision script that installs (or, with no interval, removes) the cache-trim timer.
+func (s Spec) FSCacheScript() (string, error) {
+	out, err := render("fscache.sh.tmpl", struct{ Seconds int }{s.FSCacheTrimSec})
+	return strings.TrimRight(out, "\n"), err
 }
 
 // DoctorScript renders the in-VM checks.

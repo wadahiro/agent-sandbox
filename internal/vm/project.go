@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -39,6 +40,9 @@ type ProjectConfig struct {
 	AllowPresets []string `yaml:"allow_presets"`
 	Forwards     []string `yaml:"forwards"`
 	Autonomy     string   `yaml:"autonomy"`
+	// FSCacheTrim is a duration such as 10m: how often the VM drops its cached directory entries and inodes, so that the
+	// host's table of file descriptors and vnodes does not stay full of what a build read once. Default: never.
+	FSCacheTrim string `yaml:"fs_cache_trim"`
 	// DefaultProvider is "saas" (the default) or the name of one of Providers.
 	DefaultProvider string                    `yaml:"default_provider"`
 	Providers       map[string]ProviderConfig `yaml:"providers"`
@@ -67,6 +71,8 @@ type Declared struct {
 	Tools     []string // helper programs asb up installs into the VM when they are missing
 	Autonomy  string
 	Providers map[string]Provider
+	// FSCacheTrimSec is 0 or at least MinFSCacheTrimSec.
+	FSCacheTrimSec int
 	// DefaultProvider is always set: SaaS or a key of Providers.
 	DefaultProvider string
 }
@@ -144,6 +150,13 @@ func (c ProjectConfig) resolve(dir string) (Declared, error) {
 		if !slices.Contains(KnownTools, tl) {
 			return d, fmt.Errorf("unknown tool %q (known: %s; claude and codex are installed with asb install and asb login)", tl, strings.Join(KnownTools, ", "))
 		}
+	}
+	if c.FSCacheTrim != "" {
+		iv, err := time.ParseDuration(c.FSCacheTrim)
+		if err != nil || iv < MinFSCacheTrim {
+			return d, fmt.Errorf("fs_cache_trim %q must be a duration of at least %s, for example 10m", c.FSCacheTrim, MinFSCacheTrim)
+		}
+		d.FSCacheTrimSec = int(iv / time.Second)
 	}
 	if !ValidAutonomy(d.Autonomy) {
 		return d, fmt.Errorf("unknown autonomy %q (known: %s)", d.Autonomy, strings.Join(AutonomyLevels, ", "))
@@ -470,7 +483,11 @@ func (s *Spec) Apply(d Declared) {
 	s.Name, s.VMType, s.CPUs, s.MemoryGiB = d.Name, d.VMType, d.CPUs, d.MemoryGiB
 	s.Mounts, s.Forwards, s.Allow, s.Autonomy, s.Upstream = d.Mounts, d.Forwards, d.Allow, d.Autonomy, d.Upstream
 	s.Providers, s.DefaultProvider = d.Providers, d.DefaultProvider
+	s.FSCacheTrimSec = d.FSCacheTrimSec
 }
+
+// MinFSCacheTrim keeps the timer from running so often that it slows the builds it is meant to help.
+const MinFSCacheTrim = time.Minute
 
 // Change says how much of a running VM an edit of asb.yaml touches.
 type Change int
@@ -514,6 +531,9 @@ func PlanFor(stored Spec, d Declared) Plan {
 	}
 	if !sameSet(forwardKeys(stored.Forwards), forwardKeys(d.Forwards)) {
 		raise(Restart, "forwards changed")
+	}
+	if stored.FSCacheTrimSec != d.FSCacheTrimSec {
+		raise(Restart, "fs_cache_trim changed") // a root provision script installs the timer; Lima runs it at start
 	}
 	if !sameSet(stored.Allow, d.Allow) {
 		raise(ProfileOnly, "allow list changed")
@@ -612,8 +632,18 @@ func (s Spec) LimaEditArgs() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	fscache, err := s.FSCacheScript()
+	if err != nil {
+		return nil, err
+	}
+	fsj, err := json.Marshal(map[string]string{"mode": "system", "script": fscache})
+	if err != nil {
+		return nil, err
+	}
 	return []string{
 		"--set", ".mounts = " + string(mj),
+		// Only this entry of the provision list: the lockdown scripts before it stay exactly as the VM was created.
+		"--set", fmt.Sprintf(".provision[%d] = %s", FSCacheProvisionIndex, fsj),
 		"--set", ".portForwards = " + string(fj),
 		"--set", fmt.Sprintf(".cpus = %d", s.CPUs),
 		"--set", fmt.Sprintf(".memory = \"%dGiB\"", s.MemoryGiB),

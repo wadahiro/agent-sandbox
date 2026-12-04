@@ -192,8 +192,10 @@ func TestLimaEditArgsSetOnlyWhatAsbYamlControls(t *testing.T) {
 			t.Errorf("missing %s in\n%s", want, joined)
 		}
 	}
-	if strings.Contains(joined, "provision") {
-		t.Error("the lockdown provision scripts must not be touched")
+	for _, l := range strings.Split(joined, "\n") {
+		if strings.Contains(l, ".provision") && !strings.HasPrefix(l, ".provision[5] =") {
+			t.Errorf("only the cache-trim provision entry may be set, the lockdown scripts must not be touched: %.60s", l)
+		}
 	}
 	s.Mounts = nil
 	args, _ = s.LimaEditArgs()
@@ -522,5 +524,37 @@ func TestProviderHasNoModelsKey(t *testing.T) {
 	_, dir := projectEnv(t, "providers:\n  g: {base_url: 'http://gw.example.com', key_file: /k, models: {sonnet: x}}\n")
 	if _, err := LoadProject(dir); err == nil || !strings.Contains(err.Error(), "models") {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestFSCacheTrimIsOffByDefaultAndNeedsARestart(t *testing.T) {
+	_, dir := projectEnv(t, "name: p\nfs_cache_trim: 10m\n")
+	p, err := LoadProject(dir)
+	if err != nil || p.FSCacheTrimSec != 600 {
+		t.Fatalf("%+v %v", p.Declared, err)
+	}
+	stored := p.NewSpec(0)
+	if PlanFor(stored, p.Declared).Change != Unchanged {
+		t.Error("same declaration")
+	}
+	off := p.Declared
+	off.FSCacheTrimSec = 0
+	if pl := PlanFor(stored, off); pl.Change != Restart {
+		t.Errorf("%+v", pl)
+	}
+	for _, bad := range []string{"fs_cache_trim: soon\n", "fs_cache_trim: 5s\n"} {
+		_, d := projectEnv(t, "name: p\n"+bad)
+		if _, err := LoadProject(d); err == nil {
+			t.Errorf("%q must be refused", bad)
+		}
+	}
+	y, err := stored.LimaYAML()
+	if err != nil || !strings.Contains(string(y), "secs=600") {
+		t.Errorf("the timer script is part of a new VM's definition: %v", err)
+	}
+	stored.FSCacheTrimSec = 0
+	y, _ = stored.LimaYAML()
+	if !strings.Contains(string(y), "secs=0") {
+		t.Error("with no interval the script removes the timer")
 	}
 }

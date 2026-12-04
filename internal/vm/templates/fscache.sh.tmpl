@@ -1,0 +1,34 @@
+#!/bin/bash
+# asb: periodically drop the guest's cached directory entries and inodes (fs_cache_trim in asb.yaml).
+# Why: with virtiofs the host keeps a file descriptor or vnode for every inode the guest caches, so a build that reads
+# a large tree (a Maven repository) leaves the host's kernel table full long after it has finished.
+# Idempotent; runs on every boot. With no interval it removes what an earlier run installed.
+set -eu
+secs={{.Seconds}}
+if [ "$secs" -le 0 ]; then
+  systemctl disable --now asb-fscache-trim.timer >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/asb-fscache-trim.service /etc/systemd/system/asb-fscache-trim.timer
+  systemctl daemon-reload
+  exit 0
+fi
+cat > /etc/systemd/system/asb-fscache-trim.service <<'ASB_UNIT_EOF'
+[Unit]
+Description=asb: drop cached directory entries and inodes
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'sync; echo 2 > /proc/sys/vm/drop_caches'
+ASB_UNIT_EOF
+cat > /etc/systemd/system/asb-fscache-trim.timer <<ASB_UNIT_EOF
+[Unit]
+Description=asb: drop cached directory entries and inodes every ${secs}s
+
+[Timer]
+OnBootSec=${secs}
+OnUnitActiveSec=${secs}
+
+[Install]
+WantedBy=timers.target
+ASB_UNIT_EOF
+systemctl daemon-reload
+systemctl enable --now asb-fscache-trim.timer >/dev/null 2>&1
