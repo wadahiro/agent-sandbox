@@ -113,11 +113,12 @@ func composeExports(env wt.Env, files []string, dotEnv bool, dir string) string 
 func wtNew(t *target, args []string) error {
 	fs := flag.NewFlagSet("wt new", flag.ExitOnError)
 	base := fs.String("from", "", "start the new branch from this ref (default: the current HEAD)")
+	noUp := fs.Bool("no-up", false, "create the worktree only; start its compose project later with: asb wt up")
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		defer fs.Parse(args[1:])
 	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return fmt.Errorf("usage: asb wt NAME new BRANCH [-from REF]   (run it inside the repository)")
+		return fmt.Errorf("usage: asb wt NAME new BRANCH [-from REF] [-no-up]   (run it inside the repository)")
 	}
 	branch := args[0]
 	fs.Parse(args[1:])
@@ -157,6 +158,10 @@ mkdir -p %[3]s/.data
 	}
 	if _, err := t.Pipe([]byte(env.File()), "bash", "-c", "cat > "+shq(filepath.Join(dir, ".data", "worktree.env"))); err != nil {
 		return err
+	}
+	if *noUp {
+		fmt.Printf("worktree %s created (branch %s); its compose project is not started.\n  directory: %s\n  start it with: asb wt %sup %s\n", env.Name, branch, dir, t.hint(), env.Name)
+		return nil
 	}
 	if err := wtBringUp(t, env, dir, cfg); err != nil {
 		return fmt.Errorf("%w\n(the worktree exists at %s; fix the problem and run: asb wt %sup %s)", err, dir, t.hint(), env.Name)
