@@ -100,6 +100,16 @@ env:                                                 # variables of this worktre
 
 `env:` values are written to `.data/worktree.env` in single quotes. Names asb or the shell depend on (`COMPOSE_*`, `WT_*`, `ASB_*`, `PATH`, `LD_*`, `DOCKER_HOST`, ...) are refused. The files that `.gitignore` leaves out of a fresh checkout (secrets, generated certificates) are not in a worktree: have `init` copy or create them.
 
+### Without a VM (Linux, WSL2)
+
+`asb wt` also works against the Docker on the machine it runs on: leave out `-vm NAME` (`asb wt new BRANCH`, `asb wt up`, `asb wt ls`, `asb wt rm`, `asb edge ...`). The router `asb-edge` then listens on `127.0.0.1:80` and `127.0.0.1:443` (`ASB_EDGE_HTTP` and `ASB_EDGE_HTTPS` change the host ports), so nothing is exposed to the network. The sandbox, proxy and credentials are not involved; only the worktree and router parts are used, and `.asb/worktree.yaml` and its scripts are the same.
+
+- Build with `go build -o asb ./cmd/asb` on Linux or WSL2 (Windows itself is not supported). Needs `docker`, `git` and `bash` on the PATH.
+- `*.localhost` names resolve to 127.0.0.1 in browsers, including on Windows, so no hosts file is needed. Tools that use the system resolver (`curl` in a minimal WSL2 distribution) may not resolve them: use `curl --resolve NAME:443:127.0.0.1` or add the name to `/etc/hosts`.
+- One Docker daemon has one `asb-edge`, which owns that daemon's ports 80 and 443. Do not run `asb wt` without `-vm` against the Docker of a sandbox VM.
+- asb does not change your shell. To make a plain `docker compose` follow the worktree of the current directory, add `eval "$(asb-wt-env)"` to your prompt command (`PROMPT_COMMAND` in bash).
+- Checked on Linux/amd64 inside a container with its own Docker daemon (create, two worktrees side by side, routing by host name, remove); not yet on a real WSL2 installation.
+
 ## Known limits
 
 - A writable mount is trusted by the host: files the agent writes there (`.git/config`, git hooks, `mise.toml`, ...) may later be used by tools running on the host.
