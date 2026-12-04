@@ -304,3 +304,59 @@ func TestToolsDefaultToTheKnownOnesAndCanBeEmptied(t *testing.T) {
 		t.Error("claude and codex are not tools: they belong to asb install and asb login")
 	}
 }
+
+func TestMountCanAppearAtAnotherPathInTheVM(t *testing.T) {
+	root, dir := projectEnv(t, "mounts: ['../../repo:/home/dev.guest/.m2/repository', '../../plain']\nmounts_ro: ['../../ro:/mnt/ro']\n")
+	mkdirs(t, filepath.Join(root, "repo"), filepath.Join(root, "plain"), filepath.Join(root, "ro"))
+	p, err := LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := p.Mounts
+	if len(m) != 3 || m[0].Path != filepath.Join(root, "repo") || m[0].MountPoint() != "/home/dev.guest/.m2/repository" || m[0].SamePath() {
+		t.Fatalf("%+v", m)
+	}
+	if m[1].MountPoint() != filepath.Join(root, "plain") || !m[1].SamePath() || m[2].Writable || m[2].MountPoint() != "/mnt/ro" {
+		t.Fatalf("%+v", m)
+	}
+	s := p.NewSpec(0)
+	y, err := s.LimaYAML()
+	if err != nil || !strings.Contains(string(y), `mountPoint: "/home/dev.guest/.m2/repository"`) || !strings.Contains(string(y), `location: "`+filepath.Join(root, "repo")+`"`) {
+		t.Errorf("the Lima definition must mount the host path at the guest path (%v)", err)
+	}
+	args, _ := s.LimaEditArgs()
+	if !strings.Contains(strings.Join(args, "\n"), `"location":"`+filepath.Join(root, "repo")+`","mountPoint":"/home/dev.guest/.m2/repository"`) {
+		t.Errorf("limactl edit must carry the guest path:\n%v", args)
+	}
+}
+
+func TestChangingOnlyTheGuestPathRestartsTheVM(t *testing.T) {
+	root, dir := projectEnv(t, "mounts: ['../../repo:/mnt/a']\n")
+	mkdirs(t, filepath.Join(root, "repo"))
+	stored, d := declared(t, dir)
+	d.Mounts = []Mount{{Path: filepath.Join(root, "repo"), Writable: true, At: "/mnt/b"}}
+	if got := PlanFor(stored, d).Change; got != Restart {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestGuestPathsThatCouldHideTheLockdownAreRefused(t *testing.T) {
+	for _, ok := range []string{"/home/dev.guest/.m2/repository", "/mnt/x", "/opt/tools", "/srv/data", "/Users/me/proj"} {
+		if err := CheckGuestPath(ok); err != nil {
+			t.Errorf("%q should be allowed: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "relative/path", "/", "/etc/sudoers.d", "/usr/local/bin", "/var/lib", "/root", "/home", "/home/dev.guest", "/mnt/../etc", "/mnt/x/./y", "/proc/1"} {
+		if CheckGuestPath(bad) == nil {
+			t.Errorf("%q must be refused", bad)
+		}
+	}
+}
+
+func TestTwoMountsMustNotShareAMountPoint(t *testing.T) {
+	root, dir := projectEnv(t, "mounts: ['../../a:/mnt/x', '../../b:/mnt/x']\n")
+	mkdirs(t, filepath.Join(root, "a"), filepath.Join(root, "b"))
+	if _, err := LoadProject(dir); err == nil {
+		t.Error("two mounts at the same path in the VM must be refused")
+	}
+}

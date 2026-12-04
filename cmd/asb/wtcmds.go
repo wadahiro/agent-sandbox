@@ -71,7 +71,7 @@ func repoRoot(t *target, cwd string) (string, error) {
 	}
 	ok := false
 	for _, m := range t.spec.Mounts {
-		if m.Writable && (root == m.Path || strings.HasPrefix(root, m.Path+string(filepath.Separator))) {
+		if m.Writable && m.SamePath() && (root == m.Path || strings.HasPrefix(root, m.Path+string(filepath.Separator))) {
 			ok = true
 		}
 	}

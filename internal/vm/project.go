@@ -136,15 +136,20 @@ func (c ProjectConfig) resolve(dir string) (Declared, error) {
 		writable bool
 	}{{c.Mounts, true}, {c.MountsRO, false}} {
 		for _, p := range group.paths {
-			real, err := CheckMount(expandPath(dir, p), dir)
+			host, at, err := splitMount(p)
 			if err != nil {
 				return d, err
 			}
-			if seen[real] {
-				return d, fmt.Errorf("mount %s is listed twice", real)
+			real, err := CheckMount(expandPath(dir, host), dir)
+			if err != nil {
+				return d, err
 			}
-			seen[real] = true
-			d.Mounts = append(d.Mounts, Mount{Path: real, Writable: group.writable})
+			m := Mount{Path: real, Writable: group.writable, At: at}
+			if seen[m.MountPoint()] {
+				return d, fmt.Errorf("two mounts appear at %s in the VM", m.MountPoint())
+			}
+			seen[m.MountPoint()] = true
+			d.Mounts = append(d.Mounts, m)
 		}
 	}
 	if err := checkProjectDirNotMounted(d.Name, dir, d.Mounts); err != nil {
@@ -171,6 +176,44 @@ func (c ProjectConfig) resolve(dir string) (Declared, error) {
 		}
 	}
 	return d, nil
+}
+
+// splitMount splits "host" or "host:guest" and checks the guest path.
+func splitMount(s string) (host, at string, err error) {
+	host, at, has := strings.Cut(s, ":")
+	if !has {
+		return host, "", nil
+	}
+	if err := CheckGuestPath(at); err != nil {
+		return "", "", fmt.Errorf("mount %q: %w", s, err)
+	}
+	return host, filepath.Clean(at), nil
+}
+
+// guestMountRoots are the places a directory may be mounted at inside the VM. Anything else (/etc, /usr, /var, ...)
+// could hide files the lockdown relies on, such as the sudoers rule or the egress unit.
+var guestMountRoots = []string{"/home/", "/mnt/", "/opt/", "/srv/", "/Users/", "/Volumes/"}
+
+// CheckGuestPath validates the VM side of "host:guest".
+func CheckGuestPath(p string) error {
+	c := filepath.Clean(p)
+	if !filepath.IsAbs(p) || c != strings.TrimSuffix(p, "/") {
+		return fmt.Errorf("the path in the VM must be absolute and without . or .. (got %q)", p)
+	}
+	ok := false
+	for _, root := range guestMountRoots {
+		if strings.HasPrefix(c, root) {
+			ok = true
+		}
+	}
+	if !ok {
+		return fmt.Errorf("the path in the VM must be under %s (got %q)", strings.Join(guestMountRoots, " "), p)
+	}
+	// /home/USER itself is the VM user's home: mounting there would hide the tools and settings asb puts in it.
+	if strings.HasPrefix(c, "/home/") && strings.Count(c, "/") < 3 {
+		return fmt.Errorf("refusing to mount over a home directory (got %q)", p)
+	}
+	return nil
 }
 
 // expandPath resolves ~ and paths relative to the project directory, which CheckMount requires to be absolute.
@@ -328,7 +371,7 @@ func PlanFor(stored Spec, d Declared) Plan {
 func mountKeys(ms []Mount) []string {
 	var k []string
 	for _, m := range ms {
-		k = append(k, fmt.Sprintf("%s|%t", m.Path, m.Writable))
+		k = append(k, fmt.Sprintf("%s|%s|%t", m.Path, m.MountPoint(), m.Writable))
 	}
 	return k
 }
@@ -382,7 +425,7 @@ func (s Spec) LimaEditArgs() ([]string, error) {
 	}
 	mounts := []lmount{}
 	for _, m := range s.Mounts {
-		mounts = append(mounts, lmount{m.Path, m.Path, m.Writable})
+		mounts = append(mounts, lmount{m.Path, m.MountPoint(), m.Writable})
 	}
 	type lforward struct {
 		GuestPort      int    `json:"guestPort,omitempty"`
@@ -460,6 +503,7 @@ func projectTemplate(name string, mounts, mountsRO []string) string {
 		nameLine +
 		"# cpus: 2\n# memory: 4                # GiB\n# disk: 40                 # GiB, fixed once the VM exists\n# vm_type: vz              # or qemu (older macOS, Intel Macs without vz)\n" +
 		"# Directories of the host the VM can see, at the same path. ~ and paths relative to this directory work.\n" +
+		"# \"host:guest\" mounts one at another path in the VM (guest: absolute, under /home/USER/..., /mnt, /opt, /srv).\n" +
 		list("mounts", mounts, "~/src/app") +
 		list("mounts_ro", mountsRO, "~/src/reference") +
 		"# upstream: http://localhost:3128   # proxy the host's asb proxy uses to reach the internet (resolved on the host); direct = none\n" +

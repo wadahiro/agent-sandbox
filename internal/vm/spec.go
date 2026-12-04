@@ -56,7 +56,20 @@ func (p Ports) All() []int { return []int{p.Explicit, p.TLS, p.HTTP, p.DNS, p.Lo
 type Mount struct {
 	Path     string `json:"path"`
 	Writable bool   `json:"writable"`
+	// At is the path inside the VM when it differs from Path ("" = the same path as on the host).
+	At string `json:"at,omitempty"`
 }
+
+// MountPoint is where the directory appears inside the VM.
+func (m Mount) MountPoint() string {
+	if m.At != "" {
+		return m.At
+	}
+	return m.Path
+}
+
+// SamePath reports whether the directory has the same path in the VM as on the host, which asb run and asb wt rely on.
+func (m Mount) SamePath() bool { return m.MountPoint() == m.Path }
 
 type Forward struct {
 	Guest int `json:"guest"`

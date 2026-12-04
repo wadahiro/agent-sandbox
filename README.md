@@ -41,6 +41,8 @@ name: myproj          # default: the directory name
 memory: 4             # GiB; cpus and disk (GiB) also; vm_type: vz | qemu
 mounts:    [~/src/app, ~/src/lib]   # read-write; ~ and paths relative to this directory work
 mounts_ro: [~/src/reference]
+# "host:guest" shows a directory at another path in the VM, for scripts that expect it there (guest: absolute,
+# under /home/USER/..., /mnt, /opt, /srv). Example: mounts: ['~/.m2/repository:/home/me.guest/.m2/repository']
 allow_presets: [mise, npm]
 upstream: http://localhost:3128      # optional: the host proxy reaches the internet through this proxy
 allow: ['^github\.com$:443']

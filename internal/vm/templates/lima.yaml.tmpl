@@ -15,7 +15,7 @@ images:
   arch: "x86_64"
 {{if .Mounts}}mounts:
 {{range .Mounts}}- location: "{{.Path}}"
-  mountPoint: "{{.Path}}"
+  mountPoint: "{{.MountPoint}}"
   writable: {{.Writable}}
 {{end}}{{else}}mounts: []
 {{end}}mountType: "{{.MountTypeName}}"

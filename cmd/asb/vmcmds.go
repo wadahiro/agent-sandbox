@@ -447,7 +447,11 @@ func cmdLs(args []string) error {
 			if mt.Writable {
 				mode = "rw"
 			}
-			m = append(m, mt.Path+":"+mode)
+			where := mt.Path
+			if !mt.SamePath() {
+				where += "->" + mt.MountPoint()
+			}
+			m = append(m, where+":"+mode)
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%dGiB\t%dGiB\t%d-%d\t%s\n", s.Name, orDash(st), s.CPUs, s.MemoryGiB, s.DiskGiB,
 			s.Ports.Explicit, s.Ports.Login, orDash(strings.Join(m, ",")))

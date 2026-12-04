@@ -542,7 +542,7 @@ func cmdRun(args []string) error {
 	workdir := ""
 	if cwd, err := os.Getwd(); err == nil {
 		for _, m := range spec.Mounts {
-			if cwd == m.Path || strings.HasPrefix(cwd, m.Path+string(filepath.Separator)) {
+			if m.SamePath() && (cwd == m.Path || strings.HasPrefix(cwd, m.Path+string(filepath.Separator))) {
 				workdir = cwd
 			}
 		}
