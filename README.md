@@ -111,6 +111,7 @@ env:                                                 # variables of this worktre
 - `*.localhost` names resolve to 127.0.0.1 in browsers, including on Windows, so no hosts file is needed. Tools that use the system resolver (`curl` in a minimal WSL2 distribution) may not resolve them: use `curl --resolve NAME:443:127.0.0.1` or add the name to `/etc/hosts`.
 - One Docker daemon has one `asb-edge`, which owns that daemon's ports 80 and 443. Do not run `asb wt` without `-vm` against the Docker of a sandbox VM.
 - asb does not change your shell. To make a plain `docker compose` follow the worktree of the current directory, add `eval "$(asb-wt-env)"` to your prompt command (`PROMPT_COMMAND` in bash).
+- The same hook gives the main checkout its own variables: `KEY=VALUE` lines in `.asb/main.env` (a plain file, since the hook has no YAML parser) are exported while the current directory is in the main checkout, and removed when you leave it. Use it for what the main stack needs to coexist with worktrees, such as ports that keep it off the router's 80 and 443. A worktree never inherits them.
 - Checked on Linux/amd64 inside a container with its own Docker daemon (create, two worktrees side by side, routing by host name, remove); not yet on a real WSL2 installation.
 
 ## Known limits

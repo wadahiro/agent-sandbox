@@ -122,3 +122,48 @@ func TestComposeConfigJSONIsNotMixedWithComposeWarnings(t *testing.T) {
 		t.Errorf("a failure must show compose's message: %q %v", both, err)
 	}
 }
+
+func TestAsbWtEnvAppliesMainEnvInTheMainCheckoutOnly(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(root, ".git"), 0o755)
+	os.MkdirAll(filepath.Join(root, "deployer", "local"), 0o755)
+	os.MkdirAll(filepath.Join(root, ".asb"), 0o755)
+	os.WriteFile(filepath.Join(root, ".asb", "main.env"),
+		[]byte("# ports kept off 443\nLB_HTTP_PORT=18880\nLB_HTTPS_PORT=\"18843\"\nASB_WT_ACTIVE=1\nbad name=x\n"), 0o644)
+	other := t.TempDir()
+	// a worktree is a directory whose .git is a file, and it must not inherit the main checkout's values
+	wt := makeWorktree(t, "")
+	os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: x\n"), 0o644)
+	os.MkdirAll(filepath.Join(wt, ".asb"), 0o755)
+	os.WriteFile(filepath.Join(wt, ".asb", "main.env"), []byte("LB_HTTP_PORT=1\n"), 0o644)
+
+	script := filepath.Join(t.TempDir(), "asb-wt-env")
+	os.WriteFile(script, wtEnvScript, 0o755)
+	probe := `step() { cd "$1"; eval "$(bash "$S")"; echo "$1 ${LB_HTTP_PORT-unset} ${LB_HTTPS_PORT-unset} ${ASB_WT_ACTIVE-unset} ${ASB_MAIN_ENV-unset}"; }
+step "$2/deployer/local"; step "$3"; step "$2"; step "$4"; step "$2"`
+	cmd := exec.Command("bash", "-c", probe, "_", root, root, other, wt)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "S=" + script}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	want := []string{
+		root + "/deployer/local 18880 18843 unset LB_HTTP_PORT LB_HTTPS_PORT", // below the root counts, and reserved or invalid names are skipped
+		other + " unset unset unset unset",                                    // leaving removes exactly what was set
+		root + " 18880 18843 unset LB_HTTP_PORT LB_HTTPS_PORT",
+		wt + " unset unset 1 unset", // a worktree gets its own environment, not main's
+		root + " 18880 18843 unset LB_HTTP_PORT LB_HTTPS_PORT",
+	}
+	got := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(got) != len(want) {
+		t.Fatalf("%q", out)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("step %d:\n got %q\nwant %q", i, got[i], want[i])
+		}
+	}
+}

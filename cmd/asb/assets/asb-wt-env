@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # asb-wt-env: print shell code that points docker compose at the worktree the current directory belongs to.
 # Use as: eval "$(asb-wt-env)". Outside a worktree it removes what it set before, and nothing else.
+# In the main checkout (a .git directory, not a worktree's .git file) it exports the KEY=VALUE lines of .asb/main.env,
+# a plain file rather than YAML because this script has no parser; ASB_MAIN_ENV remembers the names so they can be removed.
 d=$PWD
 while [ "$d" != "/" ] && [ ! -f "$d/.data/worktree.env" ]; do d=$(dirname "$d"); done
+drop_main() { [ -n "${ASB_MAIN_ENV:-}" ] && echo "unset $ASB_MAIN_ENV ASB_MAIN_ENV"; return 0; }
 if [ -f "$d/.data/worktree.env" ] && [ -f "$d/.data/compose.files" ]; then
+  drop_main
   # shellcheck disable=SC1091
   set -a; . "$d/.data/worktree.env"; set +a
   if [ -f "$d/.data/compose.env-files" ]; then
@@ -14,6 +18,20 @@ if [ -f "$d/.data/worktree.env" ] && [ -f "$d/.data/compose.files" ]; then
   files=$(paste -sd: "$d/.data/compose.files")
   printf 'export COMPOSE_PROJECT_NAME=%q WT_NAME=%q WT_DOMAIN=%q COMPOSE_FILE=%q COMPOSE_ENV_FILES=%q ASB_WT_ACTIVE=1\n' \
     "$COMPOSE_PROJECT_NAME" "$WT_NAME" "$WT_DOMAIN" "$files" "$envfiles"
-elif [ -n "${ASB_WT_ACTIVE:-}" ]; then
-  echo 'unset COMPOSE_PROJECT_NAME WT_NAME WT_DOMAIN COMPOSE_FILE COMPOSE_ENV_FILES ASB_WT_ACTIVE'
+else
+  [ -n "${ASB_WT_ACTIVE:-}" ] && echo 'unset COMPOSE_PROJECT_NAME WT_NAME WT_DOMAIN COMPOSE_FILE COMPOSE_ENV_FILES ASB_WT_ACTIVE'
+  drop_main
+  g=$PWD
+  while [ "$g" != "/" ] && [ ! -e "$g/.git" ]; do g=$(dirname "$g"); done
+  if [ -d "$g/.git" ] && [ -f "$g/.asb/main.env" ]; then
+    names=
+    while IFS= read -r line || [ -n "$line" ]; do
+      case $line in ''|'#'*) continue;; esac
+      k=${line%%=*}; v=${line#*=}
+      [[ $k =~ ^[A-Za-z_][A-Za-z0-9_]*$ && $k != ASB_* ]] || continue
+      case $v in \"*\") v=${v#\"}; v=${v%\"};; \'*\') v=${v#\'}; v=${v%\'};; esac
+      printf 'export %s=%q\n' "$k" "$v"; names="$names $k"
+    done < "$g/.asb/main.env"
+    [ -n "$names" ] && printf 'export ASB_MAIN_ENV=%q\n' "${names# }"
+  fi
 fi
