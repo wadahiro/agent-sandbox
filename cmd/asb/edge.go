@@ -206,8 +206,12 @@ func (t *target) syncWtEnv() error {
 		fmt.Printf("installed %s; to make plain \"docker compose\" follow the worktree of the current directory, add to your shell:\n  eval \"$(asb-wt-env)\"   # in your prompt command, e.g. PROMPT_COMMAND or precmd\n", path)
 		return nil
 	}
-	_, err := t.Pipe(wtEnvScript, "bash", "-c", `mkdir -p "$HOME/.local/bin" && cat > "$HOME/.local/bin/asb-wt-env" && chmod 0755 "$HOME/.local/bin/asb-wt-env"
-grep -q 'asb-wt-env' "$HOME/.bashrc" 2>/dev/null || cat >> "$HOME/.bashrc" <<'ASB_RC'
+	// Every interactive prompt and every claude-* start runs this script, and each "asb run" and "asb up" refreshes it:
+	// it is replaced in one rename so that none of them reads half of it.
+	if err := putVMFile(t.spec.Instance(), "$HOME/.local/bin/asb-wt-env", "0755", wtEnvScript); err != nil {
+		return err
+	}
+	_, err := t.Exec(`grep -q 'asb-wt-env' "$HOME/.bashrc" 2>/dev/null || cat >> "$HOME/.bashrc" <<'ASB_RC'
 # asb: follow the worktree of the current directory for docker compose
 case $- in *i*) __asb_wt() { eval "$("$HOME/.local/bin/asb-wt-env" 2>/dev/null)"; }; PROMPT_COMMAND="__asb_wt${PROMPT_COMMAND:+;$PROMPT_COMMAND}";; esac
 ASB_RC`)

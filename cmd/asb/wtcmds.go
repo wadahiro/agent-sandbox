@@ -81,17 +81,23 @@ func repoRoot(t *target, cwd string) (string, error) {
 	return root, nil
 }
 
-func loadWtConfig(root string) (wtConfig, error) {
+// loadWtConfig reads .asb/worktree.yaml from the first directory that has one. The worktree's own copy comes first:
+// a file committed on the branch that adapts the project to worktrees must work before it is merged into the branch
+// the main checkout is on. The main checkout's copy is the fallback for worktrees whose branch predates the file.
+func loadWtConfig(dirs ...string) (wtConfig, error) {
 	var c wtConfig
-	b, err := os.ReadFile(filepath.Join(root, ".asb", "worktree.yaml"))
-	if os.IsNotExist(err) {
+	for _, d := range dirs {
+		b, err := os.ReadFile(filepath.Join(d, ".asb", "worktree.yaml"))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return c, err
+		}
+		if err := yaml.Unmarshal(b, &c); err != nil {
+			return c, fmt.Errorf("%s: %w", filepath.Join(d, ".asb", "worktree.yaml"), err)
+		}
 		return c, nil
-	}
-	if err != nil {
-		return c, err
-	}
-	if err := yaml.Unmarshal(b, &c); err != nil {
-		return c, fmt.Errorf(".asb/worktree.yaml: %w", err)
 	}
 	return c, nil
 }
@@ -162,6 +168,9 @@ mkdir -p %[3]s/.data
 	if *noUp {
 		fmt.Printf("worktree %s created (branch %s); its compose project is not started.\n  directory: %s\n  start it with: asb wt %sup %s\n", env.Name, branch, dir, t.hint(), env.Name)
 		return nil
+	}
+	if cfg, err = loadWtConfig(dir, root); err != nil { // the new worktree's own copy, if its branch has one
+		return err
 	}
 	if err := wtBringUp(t, env, dir, cfg); err != nil {
 		return fmt.Errorf("%w\n(the worktree exists at %s; fix the problem and run: asb wt %sup %s)", err, dir, t.hint(), env.Name)
@@ -281,7 +290,7 @@ func wtTarget(t *target, args []string) (wt.Env, string, wtConfig, error) {
 	if _, err := os.Stat(dir); err != nil {
 		return wt.Env{}, "", wtConfig{}, fmt.Errorf("no worktree %q at %s", env.Name, dir)
 	}
-	cfg, err := loadWtConfig(root)
+	cfg, err := loadWtConfig(dir, root)
 	return env, dir, cfg, err
 }
 
