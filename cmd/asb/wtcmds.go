@@ -143,12 +143,12 @@ func wtNew(t *target, args []string) error {
 	fs := flag.NewFlagSet("wt new", flag.ExitOnError)
 	base := fs.String("from", "", "start the new branch from this ref (default: the current HEAD)")
 	noUp := fs.Bool("no-up", false, "create the worktree only; start its compose project later with: asb wt up")
-	alias := fs.String("name", "", "name of the worktree in host names, directory and project (default: derived from the branch)")
+	alias := fs.String("alias", "", "first label of the worktree's host names, instead of its name (the directory and compose project keep the name)")
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		defer fs.Parse(args[1:])
 	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return fmt.Errorf("usage: asb wt NAME new BRANCH [-name ALIAS] [-from REF] [-no-up]   (run it inside the repository)")
+		return fmt.Errorf("usage: asb wt NAME new BRANCH [-alias ALIAS] [-from REF] [-no-up]   (run it inside the repository)")
 	}
 	branch := args[0]
 	fs.Parse(args[1:])
@@ -161,8 +161,8 @@ func wtNew(t *target, args []string) error {
 		return err
 	}
 	name := branch
-	if *alias != "" {
-		name = *alias
+	if _, err := wt.NewEnv(filepath.Base(root), name, "", *alias); err != nil { // refuse a bad alias before anything is created
+		return err
 	}
 	wname, err := wt.Sanitize(name)
 	if err != nil {
@@ -170,7 +170,7 @@ func wtNew(t *target, args []string) error {
 	}
 	dir := filepath.Join(root, ".worktrees", wname)
 	if _, err := os.Stat(dir); err == nil {
-		return fmt.Errorf("%s already exists (names are normalized, so %q and another branch may collide; choose another with -name); use: asb wt %sup %s", dir, wname, t.hint(), wname)
+		return fmt.Errorf("%s already exists (names are normalized, so %q and another branch may collide); use: asb wt %sup %s", dir, wname, t.hint(), wname)
 	}
 
 	fmt.Printf("creating worktree %s (branch %s) ...\n", wname, branch)
@@ -191,7 +191,12 @@ mkdir -p %[3]s/.data
 	if err != nil {
 		return err
 	}
-	env, err := wt.NewEnv(filepath.Base(root), name, cfg.Domain)
+	if *alias != "" {
+		if _, err := t.Pipe([]byte(*alias+"\n"), "bash", "-c", "cat > "+shq(filepath.Join(dir, ".data", "alias"))); err != nil {
+			return err
+		}
+	}
+	env, err := wt.NewEnv(filepath.Base(root), name, cfg.Domain, *alias)
 	if err != nil {
 		return fmt.Errorf("%w\n(the worktree exists at %s)", err, dir)
 	}
@@ -292,6 +297,13 @@ docker inspect --format '{{.Name}} {{range $k, $v := .NetworkSettings.Networks}}
 	}
 	reg := wt.Registration{Project: env.Project, Name: env.Name, Domain: env.Domain, Dir: dir,
 		Container: strings.TrimPrefix(f[0], "/"), Networks: f[1:], HTTPS: entry.HTTPS, HTTP: entry.HTTP}
+	if regs, err := readRegistrations(t); err == nil {
+		for _, o := range regs {
+			if o.Domain == env.Domain && o.Project != env.Project {
+				return fmt.Errorf("the host names %s are already used by worktree %s; choose another alias (asb wt new -alias) or domain", env.Domain, o.Name)
+			}
+		}
+	}
 	rb, _ := json.Marshal(reg)
 	if err := os.WriteFile(filepath.Join(t.stateDir(), "wt", env.Project+".json"), append(rb, '\n'), 0o600); err != nil {
 		return err
@@ -338,7 +350,8 @@ func wtTarget(t *target, args []string) (wt.Env, string, wtConfig, error) {
 	if err != nil {
 		return wt.Env{}, "", wtConfig{}, err
 	}
-	env, err := wt.NewEnv(filepath.Base(root), wname, cfg.Domain)
+	out, _ := t.Exec("cat " + shq(filepath.Join(dir, ".data", "alias")) + " 2>/dev/null || true")
+	env, err := wt.NewEnv(filepath.Base(root), wname, cfg.Domain, strings.TrimSpace(out))
 	return env, dir, cfg, err
 }
 

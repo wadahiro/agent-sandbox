@@ -35,7 +35,10 @@ type Env struct {
 // NewEnv derives the names for a worktree. The repository is part of the project name because one VM can hold several.
 // domain is the base of the host names ("" = <repo>.localhost); it must end in .localhost so that a project cannot
 // make asb route a real domain to a container.
-func NewEnv(repo, wt, domain string) (Env, error) {
+//
+// alias, when given, replaces the worktree's name as the first label of the host names, so that a long branch can be
+// reached as ticket-1234.myapp.localhost; the directory and the compose project keep the worktree's own name.
+func NewEnv(repo, wt, domain, alias string) (Env, error) {
 	r, err := Sanitize(repo)
 	if err != nil {
 		return Env{}, fmt.Errorf("repository name: %w", err)
@@ -44,13 +47,19 @@ func NewEnv(repo, wt, domain string) (Env, error) {
 	if err != nil {
 		return Env{}, fmt.Errorf("worktree name: %w", err)
 	}
+	label := w
+	if alias != "" {
+		if label, err = Sanitize(alias); err != nil {
+			return Env{}, fmt.Errorf("alias: %w", err)
+		}
+	}
 	if domain == "" {
 		domain = r + ".localhost"
 	}
 	if err := CheckDomainBase(domain); err != nil {
 		return Env{}, err
 	}
-	return Env{Project: r + "-" + w, Name: w, Domain: w + "." + domain}, nil
+	return Env{Project: r + "-" + w, Name: w, Domain: label + "." + domain}, nil
 }
 
 // CheckDomainBase accepts a host name below .localhost, such as example.localhost.
