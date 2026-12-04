@@ -74,13 +74,14 @@ providers:
     key_file: ~/.config/asb/litellm.key       # on this Mac, outside every mount; chmod 600
     proxy: http://localhost:11081             # optional: reach this host through its own proxy
     # paths: [/v1/messages, /v1/messages/count_tokens]   # the default; the gateway's admin API stays closed
-    # models: {sonnet: team-sonnet, opus: team-opus, haiku: team-haiku}   # Claude Code's aliases -> the gateway's names
-    # env: {CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1"}              # more variables for sessions on this provider
+    # env:                          # variables for sessions on this provider, for example Claude Code's model names
+    #   ANTHROPIC_DEFAULT_SONNET_MODEL: team-sonnet
+    #   CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1"
 ```
 
 - The VM holds a dummy key; the asb proxy swaps in the real one for that host only. The gateway is plain http, so nothing is decrypted and no CA is involved. The key then travels unencrypted from this Mac to the gateway (through `proxy`, if set): use a key made for this VM, with a budget and an expiry.
 - Every provider has its own Claude config directory (`~/.asb/claude`, `~/.asb/claude-litellm`) and its own command in the VM: `claude-saas`, `claude-litellm`. Typing one inside `asb shell` gives the same environment as `asb run`, and two terminals can use two providers at once. `CLAUDE.md`, agents, skills and hooks are shared; logins and conversations are not.
-- `env:` values are visible to everything in the VM, so they are not for secrets. The variables asb sets itself (`ANTHROPIC_BASE_URL`, the dummy key, `ANTHROPIC_DEFAULT_*_MODEL` from `models`, the config directory, proxy and CA settings, `PATH`, `LD_*`, `NODE_*`) are refused. Model discovery asks the gateway for `/v1/models`, which `paths` must then allow.
+- `env:` values are visible to everything in the VM, so they are not for secrets. The variables asb sets itself (`ANTHROPIC_BASE_URL`, the dummy key, the config directory, proxy and CA settings, `PATH`, `LD_*`, `NODE_*`) are refused. Model discovery asks the gateway for `/v1/models`, which `paths` must then allow.
 - `asb up` applies a changed `providers:` without restarting the VM. `https` gateways are not supported yet.
 
 ## Known limits

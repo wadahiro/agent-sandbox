@@ -44,11 +44,6 @@ func claudeWrapper(vmName, provider string, pv *vm.Provider, dummy string) strin
 		// ANTHROPIC_API_KEY would send x-api-key, which the proxy does not touch, so it must not be set.
 		b.WriteString("unset ANTHROPIC_API_KEY\n")
 		fmt.Fprintf(&b, "export ANTHROPIC_BASE_URL=%s ANTHROPIC_AUTH_TOKEN=%s CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\n", shq(pv.BaseURL), shq(dummy))
-		for _, k := range vm.ProviderModelKeys {
-			if m := pv.Models[k]; m != "" {
-				fmt.Fprintf(&b, "export ANTHROPIC_DEFAULT_%s_MODEL=%s\n", strings.ToUpper(k), shq(m))
-			}
-		}
 		for _, k := range sortedKeys(pv.Env) {
 			fmt.Fprintf(&b, "export %s=%s\n", k, shq(pv.Env[k]))
 		}

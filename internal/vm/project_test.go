@@ -366,7 +366,7 @@ const litellmYAML = `providers:
     base_url: http://Gateway.Example.com
     key_file: ~/litellm.key
     proxy: http://localhost:11081
-    models: {sonnet: team-sonnet}
+    env: {ANTHROPIC_DEFAULT_SONNET_MODEL: team-sonnet}
 `
 
 func TestProviderIsResolvedAndDefaultsToSaaS(t *testing.T) {
@@ -378,7 +378,7 @@ func TestProviderIsResolvedAndDefaultsToSaaS(t *testing.T) {
 	pv := p.Providers["litellm"]
 	home, _ := os.UserHomeDir()
 	if pv.BaseURL != "http://gateway.example.com" || pv.Host != "gateway.example.com" || pv.KeyFile != filepath.Join(home, "litellm.key") ||
-		pv.Proxy != "http://localhost:11081" || pv.Models["sonnet"] != "team-sonnet" {
+		pv.Proxy != "http://localhost:11081" || pv.Env["ANTHROPIC_DEFAULT_SONNET_MODEL"] != "team-sonnet" {
 		t.Errorf("%+v", pv)
 	}
 	if strings.Join(pv.Paths, " ") != "/v1/messages /v1/messages/count_tokens" {
@@ -400,8 +400,6 @@ func TestProviderMistakesAreRefused(t *testing.T) {
 		"bad name":     {"providers:\n  Bad_Name: {base_url: 'http://gw.example.com', key_file: /k}\n", "provider name"},
 		"proxy direct": {"providers:\n  g: {base_url: 'http://gw.example.com', key_file: /k, proxy: direct}\n", "must be a proxy URL"},
 		"bad path":     {"providers:\n  g: {base_url: 'http://gw.example.com', key_file: /k, paths: ['/v1/../key']}\n", "without '..'"},
-		"bad alias":    {"providers:\n  g: {base_url: 'http://gw.example.com', key_file: /k, models: {gpt: x}}\n", "unknown alias"},
-		"bad model":    {"providers:\n  g: {base_url: 'http://gw.example.com', key_file: /k, models: {sonnet: 'a b;rm'}}\n", "not a plain model name"},
 		"unknown key":  {"providers:\n  g: {base_url: 'http://gw.example.com', key_file: /k, token: x}\n", "token"},
 		"undeclared":   {"default_provider: nope\n", "not declared"},
 		"same host": {"providers:\n  a: {base_url: 'http://gw.example.com', key_file: /k}\n  b: {base_url: 'http://GW.example.com', key_file: /k}\n",
@@ -505,7 +503,6 @@ func TestProviderEnvIsValidatedAndReserved(t *testing.T) {
 		"the dummy key":    {"ANTHROPIC_AUTH_TOKEN: x", "managed by asb"},
 		"api key":          {"ANTHROPIC_API_KEY: x", "managed by asb"},
 		"the gateway":      {"ANTHROPIC_BASE_URL: http://evil.example.com", "set from base_url"},
-		"a model alias":    {"ANTHROPIC_DEFAULT_SONNET_MODEL: x", "set from models.sonnet"},
 		"config dir":       {"CLAUDE_CONFIG_DIR: /tmp/x", "managed by asb"},
 		"a proxy":          {"HTTPS_PROXY: http://evil.example.com", "managed by asb"},
 		"the loader":       {"LD_PRELOAD: /tmp/x.so", "how programs are loaded"},
@@ -517,5 +514,13 @@ func TestProviderEnvIsValidatedAndReserved(t *testing.T) {
 		if _, err := LoadProject(dir); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: got %v, want an error containing %q", name, err, c.want)
 		}
+	}
+}
+
+// Model names are Claude Code's business, not asb.yaml's: they go through env like any other variable.
+func TestProviderHasNoModelsKey(t *testing.T) {
+	_, dir := projectEnv(t, "providers:\n  g: {base_url: 'http://gw.example.com', key_file: /k, models: {sonnet: x}}\n")
+	if _, err := LoadProject(dir); err == nil || !strings.Contains(err.Error(), "models") {
+		t.Errorf("got %v", err)
 	}
 }

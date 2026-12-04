@@ -50,7 +50,6 @@ type ProviderConfig struct {
 	KeyFile string            `yaml:"key_file"`
 	Proxy   string            `yaml:"proxy"`
 	Paths   []string          `yaml:"paths"`
-	Models  map[string]string `yaml:"models"`
 	Env     map[string]string `yaml:"env"`
 }
 
@@ -202,9 +201,6 @@ func (c ProjectConfig) resolve(dir string) (Declared, error) {
 
 var providerNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,19}$`)
 
-// modelNameRe is what a model name may contain. It ends up in a shell script inside the VM, so no quoting characters.
-var modelNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$`)
-
 func (d *Declared) resolveProviders(c ProjectConfig, dir string) error {
 	d.DefaultProvider = c.DefaultProvider
 	if d.DefaultProvider == "" {
@@ -286,18 +282,6 @@ func (pc ProviderConfig) resolve(name, dir string, mounts []Mount) (Provider, er
 			return pv, fmt.Errorf("provider %s: paths must be absolute without '..', got %q", name, p)
 		}
 	}
-	for _, k := range sortedKeys(pc.Models) {
-		if !slices.Contains(ProviderModelKeys, k) {
-			return pv, fmt.Errorf("provider %s: models: unknown alias %q (known: %s)", name, k, strings.Join(ProviderModelKeys, ", "))
-		}
-		if !modelNameRe.MatchString(pc.Models[k]) {
-			return pv, fmt.Errorf("provider %s: models.%s: %q is not a plain model name", name, k, pc.Models[k])
-		}
-		if pv.Models == nil {
-			pv.Models = map[string]string{}
-		}
-		pv.Models[k] = pc.Models[k]
-	}
 	for _, k := range sortedKeys(pc.Env) {
 		if err := checkProviderEnv(k, pc.Env[k]); err != nil {
 			return pv, fmt.Errorf("provider %s: env: %w", name, err)
@@ -317,7 +301,6 @@ var envNameRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 // undo what keeps the real key and the proxy in place.
 var reservedEnv = map[string]string{
 	"ANTHROPIC_BASE_URL": "base_url", "ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": "",
-	"ANTHROPIC_DEFAULT_SONNET_MODEL": "models.sonnet", "ANTHROPIC_DEFAULT_OPUS_MODEL": "models.opus", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "models.haiku",
 	"CLAUDE_CONFIG_DIR": "", "NODE_EXTRA_CA_CERTS": "", "DISABLE_AUTOUPDATER": "", "ASB_PROJECT": "",
 	"PATH": "", "HOME": "", "SHELL": "", "BASH_ENV": "", "ENV": "", "IFS": "", "PS4": "", "PROMPT_COMMAND": "",
 	"HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "", "NO_PROXY": "", "SSL_CERT_FILE": "", "SSL_CERT_DIR": "",

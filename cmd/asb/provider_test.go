@@ -12,8 +12,8 @@ import (
 
 func litellmProvider() *vm.Provider {
 	return &vm.Provider{BaseURL: "http://gw.example.com", Host: "gw.example.com", KeyFile: "/k",
-		Models: map[string]string{"sonnet": "team-sonnet", "haiku": "team'haiku"},
-		Env:    map[string]string{"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1", "TEAM_NOTE": "it's fine"}}
+		Env: map[string]string{"ANTHROPIC_DEFAULT_SONNET_MODEL": "team-sonnet", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "team'haiku",
+			"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1", "TEAM_NOTE": "it's fine"}}
 }
 
 func TestSaaSWrapperKeepsTheOriginalDirectoryAndSetsNoGateway(t *testing.T) {
@@ -37,8 +37,8 @@ func TestGatewayWrapperUsesItsOwnDirectoryAndTheDummyKey(t *testing.T) {
 		"ANTHROPIC_BASE_URL='http://gw.example.com'",
 		"ANTHROPIC_AUTH_TOKEN='sk-asb-dummy-abc'",
 		"unset ANTHROPIC_API_KEY", // x-api-key would bypass the proxy's swap
-		"ANTHROPIC_DEFAULT_SONNET_MODEL='team-sonnet'",
-		`ANTHROPIC_DEFAULT_HAIKU_MODEL='team'\''haiku'`,
+		"export ANTHROPIC_DEFAULT_SONNET_MODEL='team-sonnet'",
+		`export ANTHROPIC_DEFAULT_HAIKU_MODEL='team'\''haiku'`,
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 		"export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1'",
 		`export TEAM_NOTE='it'\''s fine'`,
@@ -48,7 +48,7 @@ func TestGatewayWrapperUsesItsOwnDirectoryAndTheDummyKey(t *testing.T) {
 		}
 	}
 	if strings.Contains(w, "OPUS") {
-		t.Error("an alias that asb.yaml does not map must be left to Claude Code")
+		t.Error("a variable that asb.yaml does not set must be left to Claude Code")
 	}
 }
 

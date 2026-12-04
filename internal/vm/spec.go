@@ -128,9 +128,6 @@ type Spec struct {
 // SaaS names the vendor's own service, the provider that needs no declaration (OAuth login, see asb login).
 const SaaS = "saas"
 
-// ProviderModelKeys are the model aliases Claude Code resolves through ANTHROPIC_DEFAULT_<ALIAS>_MODEL.
-var ProviderModelKeys = []string{"sonnet", "opus", "haiku"}
-
 // DefaultProviderPaths are the only paths a gateway's injection rule lets through unless asb.yaml says otherwise. A
 // gateway's admin API (keys, users, models) is not among them: the key the proxy injects must not be usable there.
 var DefaultProviderPaths = []string{"/v1/messages", "/v1/messages/count_tokens"}
@@ -143,8 +140,7 @@ type Provider struct {
 	KeyFile string            `json:"key_file"`        // absolute path on the host
 	Proxy   string            `json:"proxy,omitempty"` // upstream proxy for this host only ("" = the VM's upstream)
 	Paths   []string          `json:"paths"`           // paths the injection rule lets through
-	Models  map[string]string `json:"models,omitempty"`
-	Env     map[string]string `json:"env,omitempty"` // more variables for sessions on this provider (not secrets: the VM sees them)
+	Env     map[string]string `json:"env,omitempty"`   // more variables for sessions on this provider (not secrets: the VM sees them)
 }
 
 // AgentState is what asb knows about one agent in a VM.
