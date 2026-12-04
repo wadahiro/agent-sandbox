@@ -281,3 +281,26 @@ func TestUpstreamIsValidatedAndReachesTheProfile(t *testing.T) {
 		t.Errorf("changing the upstream only reloads the proxy: %v", got)
 	}
 }
+
+func TestToolsDefaultToTheKnownOnesAndCanBeEmptied(t *testing.T) {
+	cases := map[string][]string{
+		"":                    {"ast-grep", "mise"},
+		"tools: []\n":         {},
+		"tools: [mise]\n":     {"mise"},
+		"tools: [ast-grep]\n": {"ast-grep"},
+	}
+	for yaml, want := range cases {
+		_, dir := projectEnv(t, yaml)
+		p, err := LoadProject(dir)
+		if err != nil {
+			t.Fatalf("%q: %v", yaml, err)
+		}
+		if strings.Join(p.Tools, ",") != strings.Join(want, ",") {
+			t.Errorf("%q: got %v want %v", yaml, p.Tools, want)
+		}
+	}
+	_, dir := projectEnv(t, "tools: [claude]\n")
+	if _, err := LoadProject(dir); err == nil {
+		t.Error("claude and codex are not tools: they belong to asb install and asb login")
+	}
+}

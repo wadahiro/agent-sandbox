@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +31,7 @@ type ProjectConfig struct {
 	Mounts       []string `yaml:"mounts"`
 	MountsRO     []string `yaml:"mounts_ro"`
 	Upstream     string   `yaml:"upstream"`
+	Tools        []string `yaml:"tools"`
 	Allow        []string `yaml:"allow"`
 	AllowPresets []string `yaml:"allow_presets"`
 	Forwards     []string `yaml:"forwards"`
@@ -47,8 +49,13 @@ type Declared struct {
 	Forwards  []Forward
 	Allow     []string
 	Upstream  string
+	Tools     []string // helper programs asb up installs into the VM when they are missing
 	Autonomy  string
 }
+
+// KnownTools are the helper programs that asb.yaml may list under tools. They are fetched and verified on the host and
+// copied into the VM (asb install), because the bootstrap's package installation does not carry them.
+var KnownTools = []string{"ast-grep", "mise"}
 
 // Project is a loaded project directory.
 type Project struct {
@@ -111,6 +118,15 @@ func (c ProjectConfig) resolve(dir string) (Declared, error) {
 		return d, err
 	}
 	d.Upstream = c.Upstream
+	d.Tools = c.Tools
+	if c.Tools == nil { // not written at all: the default; "tools: []" asks for none
+		d.Tools = append([]string{}, KnownTools...)
+	}
+	for _, tl := range d.Tools {
+		if !slices.Contains(KnownTools, tl) {
+			return d, fmt.Errorf("unknown tool %q (known: %s; claude and codex are installed with asb install and asb login)", tl, strings.Join(KnownTools, ", "))
+		}
+	}
 	if !ValidAutonomy(d.Autonomy) {
 		return d, fmt.Errorf("unknown autonomy %q (known: %s)", d.Autonomy, strings.Join(AutonomyLevels, ", "))
 	}
@@ -447,6 +463,7 @@ func projectTemplate(name string, mounts, mountsRO []string) string {
 		list("mounts", mounts, "~/src/app") +
 		list("mounts_ro", mountsRO, "~/src/reference") +
 		"# upstream: http://localhost:3128   # proxy the host's asb proxy uses to reach the internet (resolved on the host); direct = none\n" +
+		"# tools: [ast-grep, mise]   # installed into the VM by asb up when missing (this is the default; [] for none)\n" +
 		"# allow_presets: [mise, npm]   # " + presetNamesList() + "\n" +
 		"# allow: ['^github\\.com$:443']\n" +
 		"# forwards: [\"443:443\"]        # guest:host\n" +

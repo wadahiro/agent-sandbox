@@ -23,7 +23,7 @@ import (
 var knownAgents = []string{"claude", "codex"}
 
 // knownTools are helper programs installed the same way (fetched and verified on the host, then copied in).
-var knownTools = []string{"ast-grep", "mise"}
+var knownTools = vm.KnownTools
 
 func isAgent(a string) bool {
 	for _, k := range knownAgents {
@@ -133,11 +133,7 @@ func cmdInstall(args []string) error {
 	}
 	for _, a := range want {
 		if isTool(a) {
-			install := installAstGrep
-			if a == "mise" {
-				install = installMise
-			}
-			ver, err := install(ctx, f, spec, arch)
+			ver, err := installTool(ctx, f, spec, arch, a)
 			if err != nil {
 				return fmt.Errorf("%s: %w", a, err)
 			}
@@ -163,6 +159,44 @@ func cmdInstall(args []string) error {
 		fmt.Printf("installed %s %s\n", a, ver)
 	}
 	return nil
+}
+
+func installTool(ctx context.Context, f *agents.Fetcher, spec vm.Spec, arch, tool string) (string, error) {
+	if tool == "mise" {
+		return installMise(ctx, f, spec, arch)
+	}
+	return installAstGrep(ctx, f, spec, arch)
+}
+
+// ensureTools installs the listed tools that the VM does not have yet. A failure is reported but does not undo the
+// start of the VM: asb install NAME TOOL retries it.
+func ensureTools(spec vm.Spec, tools []string) {
+	var missing []string
+	for _, t := range tools {
+		if _, err := lima.Exec(spec.Instance(), `test -x "$HOME/.local/bin/`+t+`"`); err != nil {
+			missing = append(missing, t)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	arch, err := vmArch(spec.Instance())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "asb: could not install %s: %v\n", strings.Join(missing, ", "), err)
+		return
+	}
+	f := agents.NewFetcher(filepath.Join(home.Root(), "cache", "agents"))
+	f.Log = func(format string, a ...any) { fmt.Printf(format+"\n", a...) }
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	for _, t := range missing {
+		ver, err := installTool(ctx, f, spec, arch, t)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "asb: could not install %s: %v (retry: asb install %s %s)\n", t, err, spec.Name, t)
+			continue
+		}
+		fmt.Printf("installed %s %s\n", t, ver)
+	}
 }
 
 func isTool(a string) bool {
@@ -217,6 +251,8 @@ func installMise(ctx context.Context, f *agents.Fetcher, spec vm.Spec, arch stri
 	script := `set -e
 mkdir -p "$HOME/.local/bin"
 install -m 0755 /tmp/asb-mise "$HOME/.local/bin/mise"; rm -f /tmp/asb-mise
+# The shims are what puts java, mvn, node... on the PATH; asb run adds them itself, a login shell needs this line.
+grep -qs 'mise/shims' "$HOME/.profile" || printf '\n# asb: tools installed by mise\nexport PATH="$HOME/.local/share/mise/shims:$PATH"\n' >> "$HOME/.profile"
 "$HOME/.local/bin/mise" --version`
 	out, err := lima.Exec(spec.Instance(), script)
 	if err != nil {

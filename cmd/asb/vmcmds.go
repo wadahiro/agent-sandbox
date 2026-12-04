@@ -212,6 +212,9 @@ func cmdUp(args []string) error {
 	default:
 		return fmt.Errorf("the VM is in state %q", st)
 	}
+	if proj != nil {
+		ensureTools(spec, proj.Tools)
+	}
 	restorePublished(spec)
 	if err := startWatcher(spec); err != nil {
 		fmt.Fprintf(os.Stderr, "asb: could not start the edge watcher: %v\n", err)
