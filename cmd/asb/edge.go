@@ -61,6 +61,27 @@ func syncEdge(t *target) error {
 	if err != nil {
 		return err
 	}
+	// A worktree names its entry service, not a container: the route exists while that container runs.
+	var live []wt.Registration
+	for _, r := range regs {
+		if r.Container == "" && r.Service != "" {
+			cs, err := t.listContainers(r.Project)
+			if err != nil {
+				return err
+			}
+			for _, c := range cs {
+				if c.Service == r.Service {
+					r.Container, r.Networks = c.Name, c.Networks
+					break
+				}
+			}
+			if r.Container == "" {
+				continue
+			}
+		}
+		live = append(live, r)
+	}
+	regs = live
 	rules, err := t.loadRules()
 	if err != nil {
 		return err

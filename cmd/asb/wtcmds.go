@@ -41,7 +41,7 @@ docker compose config --format json 2>"$e" || { cat "$e" >&2; exit 1; }
 `
 
 // composeEnvFilesShell is shell code, to run in a worktree's directory, that sets COMPOSE_ENV_FILES the way
-// "asb wt up" did: the list it saved, or for worktrees made by older versions only the worktree's own file.
+// "asb wt prepare" did: the list it saved, or for worktrees made by older versions only the worktree's own file.
 const composeEnvFilesShell = `if [ -f .data/compose.env-files ]; then COMPOSE_ENV_FILES="$(paste -sd, .data/compose.env-files)"; else COMPOSE_ENV_FILES="$PWD/.data/worktree.env"; fi; export COMPOSE_ENV_FILES
 `
 
@@ -53,7 +53,7 @@ func cmdWt(args []string) error {
 		return err
 	}
 	if len(rest) == 0 {
-		return fmt.Errorf("usage: asb wt [-vm NAME] new|up|stop|rm|ls|sync [args]")
+		return fmt.Errorf("usage: asb wt [-vm NAME] new|prepare|stop|rm|ls|sync [args]")
 	}
 	sub, rest := rest[0], rest[1:]
 	if err := t.ensureStateDirs(); err != nil {
@@ -62,8 +62,8 @@ func cmdWt(args []string) error {
 	switch sub {
 	case "new":
 		return wtNew(t, rest)
-	case "up":
-		return wtUp(t, rest)
+	case "prepare":
+		return wtPrepare(t, rest)
 	case "stop":
 		return wtStop(t, rest)
 	case "rm":
@@ -73,7 +73,7 @@ func cmdWt(args []string) error {
 	case "sync":
 		return syncEdge(t)
 	}
-	return fmt.Errorf("unknown wt command %q (new, up, stop, rm, ls, sync)", sub)
+	return fmt.Errorf("unknown wt command %q (new, prepare, stop, rm, ls, sync)", sub)
 }
 
 // repoRoot returns the main checkout of the repository that cwd belongs to, resolved inside the VM (git never runs on
@@ -142,13 +142,12 @@ func composeEnvFiles(dir string, rel []string) []string {
 func wtNew(t *target, args []string) error {
 	fs := flag.NewFlagSet("wt new", flag.ExitOnError)
 	base := fs.String("from", "", "start the new branch from this ref (default: the current HEAD)")
-	noUp := fs.Bool("no-up", false, "create the worktree only; start its compose project later with: asb wt up")
 	alias := fs.String("alias", "", "first label of the worktree's host names, instead of its name (the directory and compose project keep the name)")
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		defer fs.Parse(args[1:])
 	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return fmt.Errorf("usage: asb wt NAME new BRANCH [-alias ALIAS] [-from REF] [-no-up]   (run it inside the repository)")
+		return fmt.Errorf("usage: asb wt NAME new BRANCH [-alias ALIAS] [-from REF]   (run it inside the repository)")
 	}
 	branch := args[0]
 	fs.Parse(args[1:])
@@ -170,7 +169,7 @@ func wtNew(t *target, args []string) error {
 	}
 	dir := filepath.Join(root, ".worktrees", wname)
 	if _, err := os.Stat(dir); err == nil {
-		return fmt.Errorf("%s already exists (names are normalized, so %q and another branch may collide); use: asb wt %sup %s", dir, wname, t.hint(), wname)
+		return fmt.Errorf("%s already exists (names are normalized, so %q and another branch may collide); use: asb wt %sprepare %s", dir, wname, t.hint(), wname)
 	}
 
 	fmt.Printf("creating worktree %s (branch %s) ...\n", wname, branch)
@@ -203,19 +202,17 @@ mkdir -p %[3]s/.data
 	if _, err := t.Pipe([]byte(env.File()), "bash", "-c", "cat > "+shq(filepath.Join(dir, ".data", "worktree.env"))); err != nil {
 		return err
 	}
-	if *noUp {
-		fmt.Printf("worktree %s created (branch %s); its compose project is not started.\n  directory: %s\n  start it with: asb wt %sup %s\n", env.Name, branch, dir, t.hint(), env.Name)
-		return nil
+	if err := wtPrepareIn(t, env, dir, cfg); err != nil {
+		return fmt.Errorf("%w\n(the worktree exists at %s; fix the problem and run: asb wt %sprepare %s)", err, dir, t.hint(), env.Name)
 	}
-	if err := wtBringUp(t, env, dir, cfg); err != nil {
-		return fmt.Errorf("%w\n(the worktree exists at %s; fix the problem and run: asb wt %sup %s)", err, dir, t.hint(), env.Name)
-	}
-	fmt.Printf("worktree %s is up: https://app.%s/ (any host name under %s)\n  directory: %s\n", env.Name, env.Domain, env.Domain, dir)
+	wtPrepared(env, dir)
 	return nil
 }
 
-// wtBringUp runs init, derives the compose override, starts the project, registers it with the edge router and syncs.
-func wtBringUp(t *target, env wt.Env, dir string, cfg wtConfig) error {
+// wtPrepareIn runs init, derives the compose override and registers the worktree with the edge router. It does not
+// start the project: the user does, with plain docker compose, once what the images need (a build, say) is there. The
+// route is resolved from the running entry container, so it appears when that container starts.
+func wtPrepareIn(t *target, env wt.Env, dir string, cfg wtConfig) error {
 	if err := t.syncWtEnv(); err != nil {
 		return err
 	}
@@ -280,23 +277,9 @@ func wtBringUp(t *target, env wt.Env, dir string, cfg wtConfig) error {
 	if _, err := t.Pipe([]byte(strings.Join(abs, "\n")+"\n"), "bash", "-c", "cat > "+shq(filepath.Join(dir, ".data", "compose.files"))); err != nil {
 		return err
 	}
-	pre = t.pre() + composeExports(env, allFiles, envFiles, dir) + "cd " + shq(dir) + "\n"
-	fmt.Println("starting the project ...")
-	if out, err := t.Exec(pre + "docker compose up -d"); err != nil {
-		return fmt.Errorf("docker compose up failed: %w\n%s", err, tailLines(out, 40))
-	}
-	// The entry container's real name and networks are asked of docker, never assembled.
-	out, err := t.Exec(pre + fmt.Sprintf(`id=$(docker compose ps -q %s 2>/dev/null | head -1); [ -n "$id" ] || { echo "entry service %s is not running" >&2; exit 1; }
-docker inspect --format '{{.Name}} {{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$id"`, shq(entry.Service), entry.Service))
-	if err != nil {
-		return fmt.Errorf("finding the entry container: %w\n%s", err, out)
-	}
-	f := strings.Fields(out)
-	if len(f) < 2 {
-		return fmt.Errorf("unexpected docker inspect output %q", out)
-	}
+	// The entry container's real name and networks are asked of docker when the router is synced, never assembled.
 	reg := wt.Registration{Project: env.Project, Name: env.Name, Domain: env.Domain, Dir: dir,
-		Container: strings.TrimPrefix(f[0], "/"), Networks: f[1:], HTTPS: entry.HTTPS, HTTP: entry.HTTP}
+		Service: entry.Service, HTTPS: entry.HTTPS, HTTP: entry.HTTP}
 	if regs, err := readRegistrations(t); err == nil {
 		for _, o := range regs {
 			if o.Domain == env.Domain && o.Project != env.Project {
@@ -355,16 +338,20 @@ func wtTarget(t *target, args []string) (wt.Env, string, wtConfig, error) {
 	return env, dir, cfg, err
 }
 
-func wtUp(t *target, args []string) error {
+func wtPrepare(t *target, args []string) error {
 	env, dir, cfg, err := wtTarget(t, args)
 	if err != nil {
 		return err
 	}
-	if err := wtBringUp(t, env, dir, cfg); err != nil {
+	if err := wtPrepareIn(t, env, dir, cfg); err != nil {
 		return err
 	}
-	fmt.Printf("worktree %s is up: https://app.%s/\n", env.Name, env.Domain)
+	wtPrepared(env, dir)
 	return nil
+}
+
+func wtPrepared(env wt.Env, dir string) {
+	fmt.Printf("worktree %s is prepared (nothing was started).\n  directory: %s\n  start it with plain docker compose inside that directory (for example: docker compose up -d --build);\n  it is then reached at https://app.%s/ (any host name under %s)\n", env.Name, dir, env.Domain, env.Domain)
 }
 
 func wtStop(t *target, args []string) error {
@@ -377,7 +364,7 @@ func wtStop(t *target, args []string) error {
 	if err != nil {
 		return fmt.Errorf("%w\n%s", err, tailLines(out, 20))
 	}
-	fmt.Printf("worktree %s stopped (its data is kept; start it with: asb wt %sup %s)\n", env.Name, t.hint(), env.Name)
+	fmt.Printf("worktree %s stopped (its data is kept; start it again with docker compose in %s)\n", env.Name, dir)
 	return nil
 }
 

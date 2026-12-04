@@ -236,6 +236,7 @@ type Registration struct {
 	Name      string   `json:"name"`
 	Domain    string   `json:"domain"`
 	Dir       string   `json:"dir"`
+	Service   string   `json:"service,omitempty"` // the entry service of a worktree; its running container is looked up when the router is synced
 	Container string   `json:"container"`
 	Networks  []string `json:"networks"`
 	HTTPS     int      `json:"https"`

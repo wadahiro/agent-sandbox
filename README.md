@@ -87,7 +87,7 @@ providers:
 
 ## Worktrees with their own compose project
 
-Inside a repository that is mounted read-write, `asb wt -vm dev new BRANCH` adds a git worktree under `.worktrees/`, starts its compose project (`asb wt up` starts it later, `-no-up` creates the worktree only) and routes `*.BRANCH.REPO.localhost` to it through the always-on router. Host ports are dropped from the project so that worktrees run side by side. A repository describes what asb cannot guess in `.asb/worktree.yaml`; the copy in the worktree is read first, so a branch can bring its own:
+Inside a repository that is mounted read-write, `asb wt -vm dev new BRANCH` adds a git worktree under `.worktrees/`, prepares its compose project and routes `*.BRANCH.REPO.localhost` to it through the always-on router. asb never starts the project: inside the worktree you run plain `docker compose up -d` (after a build, if the images need one), `docker compose down -v` and so on, and the route is there while the entry container runs. `asb wt prepare` repeats the preparation (init script, env files, the override that drops host ports) after you change `.asb/worktree.yaml` or the init script. Host ports are dropped from the project so that worktrees run side by side. A repository describes what asb cannot guess in `.asb/worktree.yaml`; the copy in the worktree is read first, so a branch can bring its own:
 
 ```yaml
 compose_files: [deployer/local/docker-compose.yml]   # relative to the worktree; default: compose.yaml / docker-compose.yml at its root
@@ -99,16 +99,17 @@ env:                                                 # variables of this worktre
   SSO_FQDN: sso.${WT_DOMAIN}                         # ${WT_NAME}, ${WT_DOMAIN} and ${COMPOSE_PROJECT_NAME} are expanded
 ```
 
-`asb wt new BRANCH -alias ALIAS` sets the first label of the host names, so that a long branch such as `TICKET-1234_local-env` is reached as `https://app.ticket-1234.myapp.localhost/`; the directory and compose project keep the branch-derived name. The alias is kept in `.data/alias` of the worktree. Two worktrees cannot share host names: `wt up` refuses a second one.
+`asb wt new BRANCH -alias ALIAS` sets the first label of the host names, so that a long branch such as `TICKET-1234_local-env` is reached as `https://app.ticket-1234.myapp.localhost/`; the directory and compose project keep the branch-derived name. The alias is kept in `.data/alias` of the worktree. Two worktrees cannot share host names: `wt prepare` refuses a second one.
 
 `env:` values are written to `.data/worktree.env` in single quotes. Names asb or the shell depend on (`COMPOSE_*`, `WT_*`, `ASB_*`, `PATH`, `LD_*`, `DOCKER_HOST`, ...) are refused. The files that `.gitignore` leaves out of a fresh checkout (secrets, generated certificates) are not in a worktree: have `init` copy or create them.
 
 ### Without a VM (Linux, WSL2)
 
-`asb wt` also works against the Docker on the machine it runs on: leave out `-vm NAME` (`asb wt new BRANCH`, `asb wt up`, `asb wt ls`, `asb wt rm`, `asb edge ...`). The router `asb-edge` then listens on `127.0.0.1:80` and `127.0.0.1:443` (`ASB_EDGE_HTTP` and `ASB_EDGE_HTTPS` change the host ports), so nothing is exposed to the network. The sandbox, proxy and credentials are not involved; only the worktree and router parts are used, and `.asb/worktree.yaml` and its scripts are the same.
+`asb wt` also works against the Docker on the machine it runs on: leave out `-vm NAME` (`asb wt new BRANCH`, `asb wt prepare`, `asb wt ls`, `asb wt rm`, `asb edge ...`). The router `asb-edge` then listens on `127.0.0.1:80` and `127.0.0.1:443` (`ASB_EDGE_HTTP` and `ASB_EDGE_HTTPS` change the host ports), so nothing is exposed to the network. The sandbox, proxy and credentials are not involved; only the worktree and router parts are used, and `.asb/worktree.yaml` and its scripts are the same.
 
 - Build with `go build -o asb ./cmd/asb` on Linux or WSL2 (Windows itself is not supported). Needs `docker`, `git` and `bash` on the PATH.
 - `*.localhost` names resolve to 127.0.0.1 in browsers, including on Windows, so no hosts file is needed. Tools that use the system resolver (`curl` in a minimal WSL2 distribution) may not resolve them: use `curl --resolve NAME:443:127.0.0.1` or add the name to `/etc/hosts`.
+- Without a VM nothing watches Docker for you: run `asb edge watch` in a terminal (or `asb wt sync` after each `docker compose up`) so that the route follows the entry container. In a VM the watcher is started with the VM.
 - One Docker daemon has one `asb-edge`, which owns that daemon's ports 80 and 443. Do not run `asb wt` without `-vm` against the Docker of a sandbox VM.
 - asb does not change your shell. To make a plain `docker compose` follow the worktree of the current directory, add `eval "$(asb-wt-env)"` to your prompt command (`PROMPT_COMMAND` in bash).
 - The same hook gives the main checkout its own variables: `KEY=VALUE` lines in `.asb/main.env` (a plain file, since the hook has no YAML parser) are exported while the current directory is in the main checkout, and removed when you leave it. Use it for what the main stack needs to coexist with worktrees, such as ports that keep it off the router's 80 and 443. A worktree never inherits them.
