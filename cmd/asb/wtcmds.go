@@ -31,6 +31,13 @@ type wtConfig struct {
 	Env map[string]string `yaml:"env"`
 }
 
+// composeConfigScript prints the project's configuration as JSON on stdout. Compose reports unset variables and the
+// like as warnings on stderr, and Exec returns both streams in one string, so stderr is kept apart and shown only
+// when the command fails.
+const composeConfigScript = `e=$(mktemp); trap 'rm -f "$e"' EXIT
+docker compose config --format json 2>"$e" || { cat "$e" >&2; exit 1; }
+`
+
 // composeEnvFilesShell is shell code, to run in a worktree's directory, that sets COMPOSE_ENV_FILES the way
 // "asb wt up" did: the list it saved, or for worktrees made by older versions only the worktree's own file.
 const composeEnvFilesShell = `if [ -f .data/compose.env-files ]; then COMPOSE_ENV_FILES="$(paste -sd, .data/compose.env-files)"; else COMPOSE_ENV_FILES="$PWD/.data/worktree.env"; fi; export COMPOSE_ENV_FILES
@@ -229,7 +236,7 @@ func wtBringUp(t *target, env wt.Env, dir string, cfg wtConfig) error {
 		}
 	}
 	// Ports are read from the project as it is configured for this worktree, before our override exists.
-	js, err := t.Exec(pre + "docker compose config --format json")
+	js, err := t.Exec(pre + composeConfigScript)
 	if err != nil {
 		return fmt.Errorf("docker compose config failed: %w\n%s", err, tailLines(js, 30))
 	}

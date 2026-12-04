@@ -107,3 +107,18 @@ func TestAsbWtEnvStillUnderstandsWorktreesMadeBeforeTheListWasSaved(t *testing.T
 		t.Errorf("%v", got)
 	}
 }
+
+func TestComposeConfigJSONIsNotMixedWithComposeWarnings(t *testing.T) {
+	fake := `docker() { echo 'level=warning msg="variable is not set"' >&2; echo '{"services":{}}'; }
+` + composeConfigScript
+	out, err := exec.Command("bash", "-c", fake).Output() // stdout only, as a caller that parses JSON needs
+	if err != nil || strings.TrimSpace(string(out)) != `{"services":{}}` {
+		t.Fatalf("%q %v", out, err)
+	}
+	failing := `docker() { echo 'no such file: .env-secret' >&2; return 1; }
+` + composeConfigScript
+	both, err := exec.Command("bash", "-c", failing).CombinedOutput()
+	if err == nil || !strings.Contains(string(both), ".env-secret") {
+		t.Errorf("a failure must show compose's message: %q %v", both, err)
+	}
+}
