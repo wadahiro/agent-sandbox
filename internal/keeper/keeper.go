@@ -26,6 +26,28 @@ func CodexAuth(vm string) string   { return filepath.Join(Dir(vm), "codex-auth.j
 func CodexAccess(vm string) string { return filepath.Join(Dir(vm), "codex-access") }
 func DummyCodex(vm string) string  { return filepath.Join(Dir(vm), "codex-dummy") }
 
+// ProviderDummy is the file that holds the key the VM uses for a gateway provider. The proxy accepts exactly this
+// value from the VM and swaps in the real key from the provider's key_file.
+func ProviderDummy(vm, provider string) string {
+	return filepath.Join(Dir(vm), "provider-"+provider+"-dummy")
+}
+
+// EnsureProviderDummy returns the dummy key of a provider, creating it the first time. It looks like an API key so
+// that clients accept it, and it is not derived from the real key.
+func EnsureProviderDummy(vm, provider string) (string, error) {
+	path := ProviderDummy(vm, provider)
+	if b, err := os.ReadFile(path); err == nil {
+		if t := strings.TrimSpace(string(b)); t != "" {
+			return t, nil
+		}
+	}
+	tok := "sk-asb-dummy-" + randToken(24)
+	if err := Write(path, []byte(tok)); err != nil {
+		return "", err
+	}
+	return tok, nil
+}
+
 func Has(path string) bool { _, err := os.Stat(path); return err == nil }
 
 // Write stores data atomically with mode 0600 in a 0700 directory.

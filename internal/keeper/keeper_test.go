@@ -124,3 +124,19 @@ func TestWriteIsPrivateAndAtomic(t *testing.T) {
 		t.Errorf("Remove: %v", err)
 	}
 }
+
+func TestProviderDummyIsStableAndNotTheRealKey(t *testing.T) {
+	t.Setenv("ASB_HOME", t.TempDir())
+	a, err := EnsureProviderDummy("vm1", "litellm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := EnsureProviderDummy("vm1", "litellm")
+	other, _ := EnsureProviderDummy("vm1", "other")
+	if a != b || a == other || !strings.HasPrefix(a, "sk-asb-dummy-") || len(a) < 30 {
+		t.Errorf("%q %q %q", a, b, other)
+	}
+	if info, err := os.Stat(ProviderDummy("vm1", "litellm")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the dummy file must be private: %v %v", info, err)
+	}
+}

@@ -490,7 +490,7 @@ func (s Spec) baseProfile() (proxy.ProfileConfig, error) {
 	if s.Upstream != "" {
 		up = &proxy.UpstreamConfig{Proxy: s.Upstream}
 	}
-	return proxy.ProfileConfig{
+	pc := proxy.ProfileConfig{
 		Name:     s.Name,
 		Upstream: up,
 		Listen:   addr(s.Ports.Explicit),
@@ -498,7 +498,28 @@ func (s Spec) baseProfile() (proxy.ProfileConfig, error) {
 			TLSListen: addr(s.Ports.TLS), HTTPListen: addr(s.Ports.HTTP), DNSListen: addr(s.Ports.DNS),
 		},
 		Allow: allow,
-	}, nil
+	}
+	s.addProviders(&pc)
+	return pc, nil
+}
+
+// addProviders gives every gateway provider its injection rule, and its own upstream proxy when it names one. The
+// gateway is plain http, so the proxy swaps the key in the forwarded request and decrypts nothing: no CA is involved.
+// The rules stay in the login profile too: they touch a host no login needs, so they cannot disturb a login.
+func (s Spec) addProviders(pc *proxy.ProfileConfig) {
+	names := make([]string, 0, len(s.Providers))
+	for n := range s.Providers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		pv := s.Providers[n]
+		pc.Inject = append(pc.Inject, proxy.InjectConfig{Host: pv.Host, Port: 80, Scheme: "http",
+			DummyFile: keeper.ProviderDummy(s.Name, n), Token: proxy.TokenConfig{Kind: "bearer-file", Path: pv.KeyFile}, Paths: pv.Paths})
+		if pv.Proxy != "" {
+			pc.Chain = append(pc.Chain, proxy.ChainConfig{Host: "^" + regexp.QuoteMeta(pv.Host) + "$", Proxy: pv.Proxy})
+		}
+	}
 }
 
 // ---- persistence ----

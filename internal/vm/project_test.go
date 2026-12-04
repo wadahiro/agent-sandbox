@@ -449,3 +449,45 @@ func TestChangingProvidersOnlyReloadsTheProxy(t *testing.T) {
 		t.Errorf("old VM: %+v", p)
 	}
 }
+
+func TestProviderReachesTheProfileAlongsideSaaS(t *testing.T) {
+	_, dir := projectEnv(t, litellmYAML)
+	s, _ := declared(t, dir)
+	s.Agents = map[string]AgentState{"claude": {Installed: true, LoggedIn: true}}
+	for _, open := range []string{"", "claude"} { // the login profile keeps the gateway's rule too
+		s.LoginWindow = open
+		pc, err := s.Profile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var gw, saas int
+		for _, in := range pc.Inject {
+			switch in.Host {
+			case "gateway.example.com":
+				gw++
+				if in.Scheme != "http" || in.Port != 80 || in.Token.Kind != "bearer-file" || in.Token.Path != s.Providers["litellm"].KeyFile ||
+					!strings.HasSuffix(in.DummyFile, "provider-litellm-dummy") || len(in.Paths) != 2 {
+					t.Errorf("rule: %+v", in)
+				}
+			case "api.anthropic.com":
+				saas++
+			}
+		}
+		wantSaaS := 1
+		if open != "" {
+			wantSaaS = 0
+		}
+		if gw != 1 || saas != wantSaaS {
+			t.Errorf("login window %q: gateway rules %d, SaaS rules %d", open, gw, saas)
+		}
+		if len(pc.Chain) != 1 || pc.Chain[0].Host != `^gateway\.example\.com$` || pc.Chain[0].Proxy != "http://localhost:11081" {
+			t.Errorf("chain: %+v", pc.Chain)
+		}
+	}
+	// without a proxy of its own the provider follows the VM's upstream
+	_, dir2 := projectEnv(t, "providers:\n  g: {base_url: 'http://gw.example.com', key_file: /k}\n")
+	s2, _ := declared(t, dir2)
+	if pc, _ := s2.Profile(); len(pc.Chain) != 0 || len(pc.Inject) != 1 {
+		t.Errorf("%+v", pc)
+	}
+}
