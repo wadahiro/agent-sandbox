@@ -34,8 +34,10 @@ The target machines are Apple Silicon and Intel Macs. It should also be usable b
   Fetch on the host, verify the checksum and the archive contents, then copy to the sandbox VM. The artifacts differ between arm64 and x86_64.
 
 ## Provider modes
-- Two provider configurations are supported: the vendor's SaaS (OAuth login) and an alternative provider endpoint that uses a static key. Switch on the client side by separating config directories (`claude-saas` / `claude-alt`; for Codex, `CODEX_HOME`). The host's profile holds the rules for both.
-- For the alternative endpoint the key inside the VM is a dummy and the host injects the real one.
+- Two provider configurations are supported: the vendor's SaaS (OAuth login) and gateways declared under `providers:` in asb.yaml, which use a static key. A session picks one (`asb run -p NAME`, or the VM's `default_provider`); the client side is separated by config directory (`~/.asb/claude`, `~/.asb/claude-NAME`). The host's profile holds the rules for all of them at once, which is what lets two terminals use two providers in the same VM.
+- For a gateway the key inside the VM is a dummy (`ANTHROPIC_AUTH_TOKEN`, sent as `Authorization: Bearer`; `ANTHROPIC_API_KEY` is unset because `x-api-key` would bypass the swap) and the host injects the real one from `key_file`. The gateway is plain http on port 80, so the rule is an `http` injection: nothing is decrypted, the name-constrained CA stays as it is, and a per-host chain can send just this host through its own proxy. An `https` gateway would need the CA to permit its name (regenerating it) and is not supported.
+- The environment of a session is one script per provider in the VM (`~/.local/bin/claude-PROVIDER`), written by `asb up`, `asb install` and `asb run`. `asb run` only chooses which one to exec, so typing the command inside the VM behaves the same.
+- The injection rule lets only `paths` through (default `/v1/messages`, `/v1/messages/count_tokens`): a gateway's key, user and model admin APIs stay closed to a compromised agent.
 - Sharing settings: the project's `.claude/settings.json` is common to both modes. For user settings, `asb up` generates "a common base + per-mode differences".
   `CLAUDE.md` / `skills/` / `commands/` / `agents/` are shared (symbolic links).
 - **Conversation history is separate per mode by default.** Sharing can be chosen in the settings. Resuming across providers (for example because of thinking block signatures)

@@ -56,10 +56,36 @@ cd ~/asb/myproj && asb up   # creates the VM; run it again after editing the fil
 
 Mounts, forwards, CPUs and memory are applied by stopping the VM, changing it and starting it again (asb asks first; `-y` skips the question). The disk and everything installed in the VM stay. `vm_type` and `disk` can only change in a new VM. asb refuses to mount a directory that contains a project directory, so the agent cannot edit `asb.yaml`.
 
+## Claude Code: the vendor's SaaS and a gateway side by side
+
+```sh
+asb install dev claude && asb login dev claude   # SaaS: log in once; the real tokens stay on this Mac
+asb run dev claude                               # SaaS (or the VM's default_provider)
+asb run dev -p litellm claude                    # a gateway declared in asb.yaml
+```
+
+Declare a gateway (LiteLLM, for example) in `asb.yaml`; the key lives in a file on this Mac and never enters the VM:
+
+```yaml
+default_provider: saas                 # or a name under providers; what asb run uses without -p
+providers:
+  litellm:
+    base_url: http://gateway.example.com      # plain http on port 80, host name only (no path, no IP address)
+    key_file: ~/.config/asb/litellm.key       # on this Mac, outside every mount; chmod 600
+    proxy: http://localhost:11081             # optional: reach this host through its own proxy
+    # paths: [/v1/messages, /v1/messages/count_tokens]   # the default; the gateway's admin API stays closed
+    # models: {sonnet: team-sonnet, opus: team-opus, haiku: team-haiku}   # Claude Code's aliases -> the gateway's names
+```
+
+- The VM holds a dummy key; the asb proxy swaps in the real one for that host only. The gateway is plain http, so nothing is decrypted and no CA is involved. The key then travels unencrypted from this Mac to the gateway (through `proxy`, if set): use a key made for this VM, with a budget and an expiry.
+- Every provider has its own Claude config directory (`~/.asb/claude`, `~/.asb/claude-litellm`) and its own command in the VM: `claude-saas`, `claude-litellm`. Typing one inside `asb shell` gives the same environment as `asb run`, and two terminals can use two providers at once. `CLAUDE.md`, agents, skills and hooks are shared; logins and conversations are not.
+- `asb up` applies a changed `providers:` without restarting the VM. `https` gateways are not supported yet.
+
 ## Known limits
 
 - A writable mount is trusted by the host: files the agent writes there (`.git/config`, git hooks, `mise.toml`, ...) may later be used by tools running on the host.
 - In flag mode (`asb up NAME -mount ...`) mounts and forwards are fixed when the VM is created. Declare the VM in an `asb.yaml` instead (see below) to change them later. asb forwards nothing to the host unless you pass `-forward guest:host`. Host ports >= 1024 listen on 127.0.0.1 only. macOS lets an unprivileged process bind a port below 1024 only on the wildcard address, so `-forward 443:443` makes the VM's port reachable from your network as well (asb warns). A host port can be owned by one VM at a time; `asb up` refuses a port that another VM or process already uses.
 - Run one VM per machine for now. The edge router (`asb-edge`) lives inside each VM and owns the VM's ports 80 and 443, and a host port can be owned by one VM at a time, so two VMs cannot both be reached on host 443. Each VM also keeps its own Docker image cache, so extra VMs duplicate images and downloads. Use one VM with a compose project per worktree; add a VM only when you need a separate allow list.
 - A compose stack that runs its own reverse proxy cannot publish ports 80/443 inside the VM, because `asb-edge` already holds them. Override the stack's `ports` (compose `ports: !reset []`) and route its host names with `asb edge add HOST:443 PROJECT/SERVICE:443`; `asb-edge` passes TLS through by SNI. The VM runs rootless Docker, so a container that reads the Docker socket needs `$XDG_RUNTIME_DIR/docker.sock` mounted at `/var/run/docker.sock`.
-- Credential injection, the login flow and agent installation are not wired into the CLI yet (the proxy supports them; see `docs/DESIGN.md`).
+- Codex has no provider setting: it uses its own login (`asb login NAME codex`).
+- A gateway's key is used by every process in the VM that holds the dummy key, on the allowed paths: a budget on the gateway side is the limit.
