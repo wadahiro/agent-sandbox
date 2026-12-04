@@ -25,7 +25,13 @@ type wtConfig struct {
 	ComposeFiles []string `yaml:"compose_files"` // relative to the worktree; default: the usual compose file and its override
 	Entry        string   `yaml:"entry"`         // service that answers on 80/443; default: the one publishing 443, else 80
 	Init         string   `yaml:"init"`          // script run in the worktree before compose up (must be idempotent)
+	EnvFiles     []string `yaml:"env_files"`     // relative to the worktree; default: the .env beside the first compose file
 }
+
+// composeEnvFilesShell is shell code, to run in a worktree's directory, that sets COMPOSE_ENV_FILES the way
+// "asb wt up" did: the list it saved, or for worktrees made by older versions only the worktree's own file.
+const composeEnvFilesShell = `if [ -f .data/compose.env-files ]; then COMPOSE_ENV_FILES="$(paste -sd, .data/compose.env-files)"; else COMPOSE_ENV_FILES="$PWD/.data/worktree.env"; fi; export COMPOSE_ENV_FILES
+`
 
 func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
@@ -103,17 +109,22 @@ func loadWtConfig(dirs ...string) (wtConfig, error) {
 }
 
 // composeExports is the environment under which compose must run for this worktree (absolute paths throughout).
-func composeExports(env wt.Env, files []string, dotEnv bool, dir string) string {
+func composeExports(env wt.Env, files, envFiles []string, dir string) string {
 	abs := make([]string, len(files))
 	for i, f := range files {
 		abs[i] = filepath.Join(dir, f)
 	}
-	envFiles := filepath.Join(dir, ".data", "worktree.env")
-	if dotEnv {
-		envFiles = filepath.Join(dir, ".env") + "," + envFiles
-	}
 	return fmt.Sprintf("export COMPOSE_PROJECT_NAME=%s WT_NAME=%s WT_DOMAIN=%s COMPOSE_FILE=%s COMPOSE_ENV_FILES=%s\n",
-		shq(env.Project), shq(env.Name), shq(env.Domain), shq(strings.Join(abs, ":")), shq(envFiles))
+		shq(env.Project), shq(env.Name), shq(env.Domain), shq(strings.Join(abs, ":")), shq(strings.Join(envFiles, ",")))
+}
+
+// composeEnvFiles returns the absolute env files for a worktree in precedence order, the worktree's own file last.
+func composeEnvFiles(dir string, rel []string) []string {
+	out := make([]string, 0, len(rel)+1)
+	for _, f := range rel {
+		out = append(out, filepath.Join(dir, f))
+	}
+	return append(out, filepath.Join(dir, ".data", "worktree.env"))
 }
 
 func wtNew(t *target, args []string) error {
@@ -192,8 +203,12 @@ func wtBringUp(t *target, env wt.Env, dir string, cfg wtConfig) error {
 	if len(files) == 0 {
 		return fmt.Errorf("no compose file found in the worktree (set compose_files in .asb/worktree.yaml)")
 	}
-	dotEnv := exists(".env")
-	pre := t.pre() + composeExports(env, files, dotEnv, dir) + "cd " + shq(dir) + "\n"
+	envFiles := composeEnvFiles(dir, wt.EnvFiles(cfg.EnvFiles, files, exists))
+	// Saved so that wt stop, wt rm and asb-wt-env (plain "docker compose" typed in the worktree) read the same files.
+	if _, err := t.Pipe([]byte(strings.Join(envFiles, "\n")+"\n"), "bash", "-c", "cat > "+shq(filepath.Join(dir, ".data", "compose.env-files"))); err != nil {
+		return err
+	}
+	pre := t.pre() + composeExports(env, files, envFiles, dir) + "cd " + shq(dir) + "\n"
 	if cfg.Init != "" {
 		fmt.Println("running the project's init script ...")
 		if out, err := t.Exec(pre + "set -e\n" + shq("./"+strings.TrimPrefix(cfg.Init, "./"))); err != nil {
@@ -231,7 +246,7 @@ func wtBringUp(t *target, env wt.Env, dir string, cfg wtConfig) error {
 	if _, err := t.Pipe([]byte(strings.Join(abs, "\n")+"\n"), "bash", "-c", "cat > "+shq(filepath.Join(dir, ".data", "compose.files"))); err != nil {
 		return err
 	}
-	pre = t.pre() + composeExports(env, allFiles, dotEnv, dir) + "cd " + shq(dir) + "\n"
+	pre = t.pre() + composeExports(env, allFiles, envFiles, dir) + "cd " + shq(dir) + "\n"
 	fmt.Println("starting the project ...")
 	if out, err := t.Exec(pre + "docker compose up -d"); err != nil {
 		return fmt.Errorf("docker compose up failed: %w\n%s", err, tailLines(out, 40))
@@ -311,8 +326,8 @@ func wtStop(t *target, args []string) error {
 	if err != nil {
 		return err
 	}
-	out, err := t.Exec(t.pre() + "cd " + shq(dir) + ` && export COMPOSE_PROJECT_NAME=` + shq(env.Project) +
-		` COMPOSE_FILE="$(paste -sd: .data/compose.files)" COMPOSE_ENV_FILES=` + shq(filepath.Join(dir, ".data", "worktree.env")) + " && docker compose stop")
+	out, err := t.Exec(t.pre() + "cd " + shq(dir) + "\n" + composeEnvFilesShell + `export COMPOSE_PROJECT_NAME=` + shq(env.Project) +
+		` COMPOSE_FILE="$(paste -sd: .data/compose.files)"` + "\ndocker compose stop")
 	if err != nil {
 		return fmt.Errorf("%w\n%s", err, tailLines(out, 20))
 	}
@@ -350,8 +365,8 @@ func wtRm(t *target, args []string) error {
 	if err := syncEdge(t); err != nil {
 		return err
 	}
-	down := t.pre() + "cd " + shq(dir) + ` && export COMPOSE_PROJECT_NAME=` + shq(env.Project) +
-		` COMPOSE_FILE="$(paste -sd: .data/compose.files 2>/dev/null)" COMPOSE_ENV_FILES=` + shq(filepath.Join(dir, ".data", "worktree.env")) +
+	down := t.pre() + "cd " + shq(dir) + "\n" + composeEnvFilesShell + `export COMPOSE_PROJECT_NAME=` + shq(env.Project) +
+		` COMPOSE_FILE="$(paste -sd: .data/compose.files 2>/dev/null)"` +
 		"\n[ -n \"$COMPOSE_FILE\" ] && docker compose down -v --remove-orphans || true\n"
 	if out, err := t.Exec(down); err != nil {
 		return fmt.Errorf("docker compose down failed: %w\n%s", err, tailLines(out, 20))

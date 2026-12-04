@@ -5,6 +5,7 @@ package wt
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -194,6 +195,25 @@ func ComposeFiles(configured []string, exists func(string) bool) []string {
 				return out
 			}
 		}
+	}
+	return nil
+}
+
+// EnvFiles chooses the env files compose reads for a worktree, relative to it and in precedence order (a later file
+// wins). Configured files are used as given. Otherwise it is compose's own default: the .env in the directory of the
+// first compose file; failing that the one at the worktree's root, which is what asb always used. asb adds the
+// worktree's own file last.
+func EnvFiles(configured, composeFiles []string, exists func(string) bool) []string {
+	if len(configured) > 0 {
+		return configured
+	}
+	if len(composeFiles) > 0 {
+		if beside := path.Join(path.Dir(composeFiles[0]), ".env"); exists(beside) {
+			return []string{beside}
+		}
+	}
+	if exists(".env") {
+		return []string{".env"}
 	}
 	return nil
 }

@@ -134,3 +134,34 @@ func TestAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestEnvFilesFollowComposesOwnDefault(t *testing.T) {
+	has := func(names ...string) func(string) bool {
+		return func(f string) bool {
+			for _, n := range names {
+				if n == f {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	cases := []struct {
+		name       string
+		configured []string
+		files      []string
+		exists     func(string) bool
+		want       string
+	}{
+		{"compose file at the root", nil, []string{"compose.yaml"}, has(".env"), ".env"},
+		{"compose file in a subdirectory", nil, []string{"deployer/local/docker-compose.yml"}, has("deployer/local/.env", ".env"), "deployer/local/.env"},
+		{"nothing beside it, one at the root", nil, []string{"deployer/local/docker-compose.yml"}, has(".env"), ".env"},
+		{"none at all", nil, []string{"compose.yaml"}, has(), ""},
+		{"configured wins", []string{"a.env", "b.env"}, []string{"compose.yaml"}, has(".env"), "a.env b.env"},
+	}
+	for _, c := range cases {
+		if got := strings.Join(EnvFiles(c.configured, c.files, c.exists), " "); got != c.want {
+			t.Errorf("%s: got %q want %q", c.name, got, c.want)
+		}
+	}
+}

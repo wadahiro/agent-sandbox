@@ -6,7 +6,11 @@ while [ "$d" != "/" ] && [ ! -f "$d/.data/worktree.env" ]; do d=$(dirname "$d");
 if [ -f "$d/.data/worktree.env" ] && [ -f "$d/.data/compose.files" ]; then
   # shellcheck disable=SC1091
   set -a; . "$d/.data/worktree.env"; set +a
-  envfiles="$d/.data/worktree.env"; [ -f "$d/.env" ] && envfiles="$d/.env,$envfiles"
+  if [ -f "$d/.data/compose.env-files" ]; then
+    envfiles=$(paste -sd, "$d/.data/compose.env-files")
+  else # a worktree made before the list was saved
+    envfiles="$d/.data/worktree.env"; [ -f "$d/.env" ] && envfiles="$d/.env,$envfiles"
+  fi
   files=$(paste -sd: "$d/.data/compose.files")
   printf 'export COMPOSE_PROJECT_NAME=%q WT_NAME=%q WT_DOMAIN=%q COMPOSE_FILE=%q COMPOSE_ENV_FILES=%q ASB_WT_ACTIVE=1\n' \
     "$COMPOSE_PROJECT_NAME" "$WT_NAME" "$WT_DOMAIN" "$files" "$envfiles"
