@@ -485,3 +485,17 @@ func TestMisePresetCoversTheHostsMiseAsksForJava(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderProfileIsAcceptedByTheProxy(t *testing.T) {
+	_, dir := projectEnv(t, litellmYAML)
+	s, _ := declared(t, dir)
+	s.Slot, s.Ports = 2, PortsFor(2)
+	pc, err := s.Profile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &proxy.Config{CA: proxy.CAConfig{Dir: t.TempDir()}, Profiles: []proxy.ProfileConfig{pc}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("the proxy would refuse the profile asb writes: %v", err)
+	}
+}
