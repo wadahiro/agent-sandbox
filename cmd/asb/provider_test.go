@@ -101,3 +101,19 @@ func TestProviderKeyProblems(t *testing.T) {
 		t.Errorf("a key file is fine: %v", err)
 	}
 }
+
+func TestWrapperWorksBeforeAsbWtEnvHasBeenInstalled(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	bin := filepath.Join(home, ".local", "bin")
+	os.MkdirAll(bin, 0o755)
+	os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho started\n"), 0o755)
+	script := filepath.Join(dir, "claude-saas")
+	os.WriteFile(script, []byte(claudeWrapper("dev", vm.SaaS, nil, "")), 0o755)
+	cmd := exec.Command("bash", script)
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "started" {
+		t.Fatalf("typing claude-saas in a VM that asb run has not prepared yet must still start Claude Code: %v %q", err, out)
+	}
+}

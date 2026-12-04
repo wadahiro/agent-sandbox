@@ -104,8 +104,7 @@ func ensureCA(instance string) error {
 	if err != nil {
 		return fmt.Errorf("the proxy CA does not exist yet: %w", err)
 	}
-	_, err = lima.Pipe(instance, pem, "bash", "-c", "mkdir -p $HOME/.asb && cat > $HOME/.asb/ca.pem")
-	return err
+	return putVMFile(instance, "$HOME/.asb/ca.pem", "0644", pem)
 }
 
 // ---- install ----
@@ -509,7 +508,6 @@ func cmdRun(args []string) error {
 	autonomy := fs.String("autonomy", "", "how far the agent may act without asking: ask, edits, allowlist, auto, full (default: the VM's setting, else ask)")
 	fs.StringVar(autonomy, "a", "", "short for -autonomy")
 	provider := fs.String("provider", "", "which provider Claude Code talks to: saas or a name under providers: in asb.yaml (default: the VM's default_provider, else saas)")
-	fs.StringVar(provider, "p", "", "short for -provider")
 	name, rest, err := needName(fs, args)
 	if err != nil {
 		return err
@@ -561,7 +559,7 @@ func cmdRun(args []string) error {
 				return fmt.Errorf("provider %s: %w", *provider, err)
 			}
 		} else if !spec.Agents[agent].LoggedIn {
-			return fmt.Errorf("%s is not logged in; run: asb install %s %s && asb login %s %s (or use a provider from asb.yaml: asb run -provider NAME)", agent, name, agent, name, agent)
+			return fmt.Errorf("%s is not logged in; run: asb install %s %s && asb login %s %s (or use a provider from asb.yaml: asb run NAME -provider P claude)", agent, name, agent, name, agent)
 		}
 	} else if !spec.Agents[agent].LoggedIn {
 		return fmt.Errorf("%s is not logged in; run: asb install %s %s && asb login %s %s", agent, name, agent, name, agent)
@@ -667,24 +665,27 @@ func hasModelFlag(args []string) bool {
 // resolves through the provider's own settings. User edits to CLAUDE.md are kept: only one import line is ensured.
 func syncClaudeConfig(spec vm.Spec) error {
 	instance := spec.Instance()
-	if _, err := lima.Pipe(instance, advisorAgent, "bash", "-c", `set -e
-D="$HOME/.asb/claude"; mkdir -p "$D/agents" "$D/asb"
-cat > "$D/agents/advisor.md"
-touch "$D/CLAUDE.md"; grep -qxF '@asb/guidance.md' "$D/CLAUDE.md" || printf '\n@asb/guidance.md\n' >> "$D/CLAUDE.md"`); err != nil {
-		return err
+	const claude = "$HOME/.asb/claude/"
+	files := []struct {
+		path, mode string
+		body       []byte
+	}{
+		{claude + "agents/advisor.md", "0644", advisorAgent},
+		{claude + "asb/guidance.md", "0644", advisorGuidance},
+		{claude + "skills/handoff/SKILL.md", "0644", handoffSkill},
+		{claude + "hooks/noisy-bash.py", "0644", hookNoisyBash},
+		{claude + "hooks/verify-stop.py", "0644", hookVerifyStop},
+		{claude + "hooks/usage-log.py", "0644", hookUsageLog},
+		{"$HOME/.local/bin/asb-logged", "0755", loggedScript},
 	}
-	if _, err := lima.Pipe(instance, advisorGuidance, "bash", "-c", `cat > "$HOME/.asb/claude/asb/guidance.md"`); err != nil {
-		return err
-	}
-	if _, err := lima.Pipe(instance, handoffSkill, "bash", "-c", `mkdir -p "$HOME/.asb/claude/skills/handoff" && cat > "$HOME/.asb/claude/skills/handoff/SKILL.md"`); err != nil {
-		return err
-	}
-	for name, body := range map[string][]byte{"noisy-bash.py": hookNoisyBash, "verify-stop.py": hookVerifyStop, "usage-log.py": hookUsageLog} {
-		if _, err := lima.Pipe(instance, body, "bash", "-c", `mkdir -p "$HOME/.asb/claude/hooks" && cat > "$HOME/.asb/claude/hooks/`+name+`"`); err != nil {
+	for _, f := range files {
+		if err := putVMFile(instance, f.path, f.mode, f.body); err != nil {
 			return err
 		}
 	}
-	if _, err := lima.Pipe(instance, loggedScript, "bash", "-c", `mkdir -p "$HOME/.local/bin" && cat > "$HOME/.local/bin/asb-logged" && chmod 0755 "$HOME/.local/bin/asb-logged"`); err != nil {
+	if _, err := lima.Exec(instance, `set -e
+D="$HOME/.asb/claude"; mkdir -p "$D"
+touch "$D/CLAUDE.md"; grep -qxF '@asb/guidance.md' "$D/CLAUDE.md" || printf '\n@asb/guidance.md\n' >> "$D/CLAUDE.md"`); err != nil {
 		return err
 	}
 	// Defaults are merged into settings.json without overwriting anything that is already set.
@@ -697,7 +698,7 @@ touch "$D/CLAUDE.md"; grep -qxF '@asb/guidance.md' "$D/CLAUDE.md" || printf '\n@
 // mergeSettingsPy reads default settings on stdin and adds whatever is missing to settings.json: scalar keys only if
 // absent, lists are unioned. Existing user choices are never removed or changed.
 const mergeSettingsPy = `
-import json, os, sys
+import json, os, sys, tempfile
 p = os.path.expanduser(sys.argv[1] if len(sys.argv) > 1 else "~/.asb/claude/settings.json")
 new = json.load(sys.stdin)
 try:
@@ -713,8 +714,12 @@ def merge(a, b):
         elif isinstance(a[k], list) and isinstance(v, list):
             a[k] += [x for x in v if x not in a[k]]
 merge(cur, new)
-tmp = p + ".new"
-json.dump(cur, open(tmp, "w"), indent=2)
+# A unique temporary file in the same directory: two sessions may start at the same moment.
+os.makedirs(os.path.dirname(p), exist_ok=True)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p), prefix=".settings-")
+with os.fdopen(fd, "w") as f:
+    json.dump(cur, f, indent=2)
+os.chmod(tmp, 0o644)
 os.replace(tmp, p)
 `
 

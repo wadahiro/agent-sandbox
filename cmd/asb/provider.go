@@ -38,7 +38,7 @@ func claudeWrapper(vmName, provider string, pv *vm.Provider, dummy string) strin
 	fmt.Fprintf(&b, "export CLAUDE_CONFIG_DIR=\"%s\" NODE_EXTRA_CA_CERTS=\"$HOME/.asb/ca.pem\" DISABLE_AUTOUPDATER=1\n", claudeConfigDir(provider))
 	b.WriteString("mkdir -p \"$CLAUDE_CONFIG_DIR\"\n")
 	b.WriteString("export PATH=\"$HOME/.local/share/mise/shims:$PATH\"\n")
-	b.WriteString("eval \"$(\"$HOME/.local/bin/asb-wt-env\")\"\n")
+	b.WriteString("[ -x \"$HOME/.local/bin/asb-wt-env\" ] && eval \"$(\"$HOME/.local/bin/asb-wt-env\")\"\n")
 	if pv != nil {
 		// ANTHROPIC_AUTH_TOKEN makes Claude Code send "Authorization: Bearer", which is what the proxy swaps.
 		// ANTHROPIC_API_KEY would send x-api-key, which the proxy does not touch, so it must not be set.
@@ -125,12 +125,13 @@ done`, n)); err != nil {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		if _, err := lima.Pipe(instance, []byte(scripts[n]), "bash", "-c", `mkdir -p "$HOME/.local/bin" && cat > "$HOME/.local/bin/`+n+`" && chmod 0755 "$HOME/.local/bin/`+n+`"`); err != nil {
+		if err := putVMFile(instance, "$HOME/.local/bin/"+n, "0755", []byte(scripts[n])); err != nil {
 			return err
 		}
 	}
 	// Remove wrappers of providers that are gone. Only files carrying asb's marker are touched.
 	_, err := lima.Exec(instance, fmt.Sprintf(`for f in "$HOME"/.local/bin/claude-*; do
+  case "$f" in *.*) continue;; esac  # a file another asb run is still writing
   [ -f "$f" ] && grep -q '^%s' "$f" || continue
   case " %s " in *" $(basename "$f") "*) ;; *) rm -f "$f";; esac
 done`, wrapperMarker, strings.Join(keep, " ")))
@@ -147,6 +148,7 @@ func prepareClaudeCommands(spec vm.Spec) {
 	for _, step := range []func() error{
 		func() error { return ensureProviderDummies(spec) },
 		func() error { return ensureCA(spec.Instance()) },
+		func() error { return (&target{spec: &spec}).syncWtEnv() },
 		func() error { return syncClaudeConfig(spec) },
 	} {
 		if err := step(); err != nil {
@@ -154,4 +156,19 @@ func prepareClaudeCommands(spec vm.Spec) {
 			return
 		}
 	}
+}
+
+// putVMFile writes data to a path inside the VM (path may use $HOME) so that a process reading it at any moment sees
+// the old or the new content, never half of it: two terminals start sessions at the same time, and each "asb run"
+// refreshes these files. The new content goes to a temporary file in the same directory and replaces the target
+// with one rename; a file that already has this content is left alone.
+func putVMFile(instance, path, mode string, data []byte) error {
+	script := fmt.Sprintf(`set -e
+f="%s"; mkdir -p "$(dirname "$f")"
+t=$(mktemp "$f.XXXXXX"); trap 'rm -f "$t"' EXIT
+cat > "$t"; chmod %s "$t"
+if [ -f "$f" ] && cmp -s "$t" "$f"; then exit 0; fi
+mv -f "$t" "$f"`, path, mode)
+	_, err := lima.Pipe(instance, data, "bash", "-c", script)
+	return err
 }

@@ -61,7 +61,7 @@ Mounts, forwards, CPUs and memory are applied by stopping the VM, changing it an
 ```sh
 asb install dev claude && asb login dev claude   # SaaS: log in once; the real tokens stay on this Mac
 asb run dev claude                               # SaaS (or the VM's default_provider)
-asb run dev -p litellm claude                    # a gateway declared in asb.yaml
+asb run dev -provider litellm claude                    # a gateway declared in asb.yaml
 ```
 
 Declare a gateway (LiteLLM, for example) in `asb.yaml`; the key lives in a file on this Mac and never enters the VM:
