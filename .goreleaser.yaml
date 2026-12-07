@@ -1,0 +1,31 @@
+version: 2
+
+before:
+  hooks:
+    - go test ./...
+
+builds:
+  - id: asb
+    main: ./cmd/asb
+    binary: asb
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux] # Windows itself is not supported; WSL2 uses the Linux build
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+
+archives:
+  - id: asb
+    formats: [tar.gz]
+    name_template: "asb_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files: [LICENSE, README.md]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^chore:"]

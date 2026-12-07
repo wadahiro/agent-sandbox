@@ -4,7 +4,21 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 )
+
+// version is set at release time (-X main.version=...); a build from source reports what Go recorded.
+var version = ""
+
+func versionString() string {
+	if version != "" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "dev"
+}
 
 const usage = `usage: asb <command> [arguments]
 
@@ -25,6 +39,7 @@ commands:
   ls                    list the VMs asb manages
   doctor NAME [-boot]   verify the isolation of a running VM (-boot: also probe the boot window, ~4 min)
   proxy                 run the egress proxy in the foreground (normally started by "up")
+  version               print the version
 
 run "asb <command> -h" for the flags of a command.
 `
@@ -69,6 +84,9 @@ func main() {
 		err = cmdDoctor(args)
 	case "proxy":
 		err = cmdProxy(args)
+	case "version", "-v", "--version":
+		fmt.Println("asb", versionString())
+		return
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return

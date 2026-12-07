@@ -16,9 +16,12 @@ See `docs/DESIGN.md` for the design and `spike/FINDINGS.md` for what was verifie
 
 ## Quick start
 
-Requires macOS, [Lima](https://lima-vm.io) 2.x and Go (see `mise.toml`).
+Requires macOS, [Lima](https://lima-vm.io) 2.x. Get `asb` from the [releases](https://github.com/wadahiro/agent-sandbox/releases) (macOS and Linux, amd64 and arm64; `asb version` prints the version), or build it with Go (see `mise.toml`).
 
 ```sh
+# from a release: pick the archive for your OS and CPU, then
+tar -xzf asb_VERSION_darwin_arm64.tar.gz && mv asb ~/.local/bin/    # macOS may ask you to allow it once: xattr -d com.apple.quarantine ~/.local/bin/asb
+# or from source
 go build -o asb ./cmd/asb
 ./asb up dev -memory 4 -mount "$PWD"      # first boot installs Docker and takes a few minutes
 ./asb doctor dev                           # 22 checks, all must pass
@@ -107,7 +110,7 @@ env:                                                 # variables of this worktre
 
 `asb wt` also works against the Docker on the machine it runs on: leave out `-vm NAME` (`asb wt new BRANCH`, `asb wt ls`, `asb wt rm`, `asb edge ...`). The router `asb-edge` then listens on `127.0.0.1:80` and `127.0.0.1:443` (`ASB_EDGE_HTTP` and `ASB_EDGE_HTTPS` change the host ports), so nothing is exposed to the network. The sandbox, proxy and credentials are not involved; only the worktree and router parts are used, and `.asb/worktree.yaml` and its scripts are the same.
 
-- Build with `go build -o asb ./cmd/asb` on Linux or WSL2 (Windows itself is not supported). Needs `docker`, `git` and `bash` on the PATH.
+- Use the `linux` archive of the releases, or build with `go build -o asb ./cmd/asb`, on Linux or WSL2 (Windows itself is not supported). Needs `docker`, `git` and `bash` on the PATH.
 - `*.localhost` names resolve to 127.0.0.1 in browsers, including on Windows, so no hosts file is needed. Tools that use the system resolver (`curl` in a minimal WSL2 distribution) may not resolve them: use `curl --resolve NAME:443:127.0.0.1` or add the name to `/etc/hosts`.
 - Without a VM nothing watches Docker for you: run `asb edge watch` in a terminal (or `asb wt sync` after each `docker compose up`) so that the route follows the entry container. In a VM the watcher is started with the VM.
 - One Docker daemon has one `asb-edge`, which owns that daemon's ports 80 and 443. Do not run `asb wt` without `-vm` against the Docker of a sandbox VM.
