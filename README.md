@@ -124,3 +124,7 @@ env:                                                 # variables of this worktre
 - A mounted directory that a build reads in bulk (a Maven repository) can exhaust the Mac's file-descriptor and vnode tables ("too many open files in system" in other host tools): with virtiofs the host holds an entry for every inode the VM caches. `fs_cache_trim: 10m` installs a timer in the VM that drops its cached directory entries and inodes at that interval (the VM restarts once to get it), at the cost of slower directory walks right after. Raising `kern.maxvnodes` on the Mac is the other lever.
 - Codex has no provider setting: it uses its own login (`asb login NAME codex`).
 - A gateway's key is used by every process in the VM that holds the dummy key, on the allowed paths: a budget on the gateway side is the limit.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
