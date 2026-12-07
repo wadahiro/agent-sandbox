@@ -236,5 +236,26 @@ func (t *target) syncWtEnv() error {
 # asb: follow the worktree of the current directory for docker compose
 case $- in *i*) __asb_wt() { eval "$("$HOME/.local/bin/asb-wt-env" 2>/dev/null)"; }; PROMPT_COMMAND="__asb_wt${PROMPT_COMMAND:+;$PROMPT_COMMAND}";; esac
 ASB_RC`)
+	if err != nil {
+		return err
+	}
+	// PROMPT_DIRTRIM would drop the leading directories altogether; abbreviating them keeps the path recognisable.
+	// A separate marker lets VMs created before this existed pick it up too.
+	_, err = t.Exec(`grep -q 'asb-prompt' "$HOME/.bashrc" 2>/dev/null || cat >> "$HOME/.bashrc" <<'ASB_RC'
+# asb-prompt: shorten the working directory like fish (~/d/s/g/w/agent-sandbox)
+case $- in *i*)
+__asb_pwd() {
+  local p=${PWD/#"$HOME"/\~} out= s i n; local -a a
+  IFS=/ read -ra a <<<"$p"; n=${#a[@]}
+  for ((i = 0; i < n; i++)); do
+    s=${a[i]}
+    if ((i < n - 1)) && [[ -n $s && $s != "~" ]]; then [[ $s == .* ]] && s=${s:0:2} || s=${s:0:1}; fi
+    out+=$s; ((i < n - 1)) && out+=/
+  done
+  printf %s "${out:-/}"
+}
+PS1='\[\e[32m\]\u@\h\[\e[0m\]:\[\e[34m\]$(__asb_pwd)\[\e[0m\]\$ '
+;; esac
+ASB_RC`)
 	return err
 }
