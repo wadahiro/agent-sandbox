@@ -487,7 +487,10 @@ func findSecrets(instance string, secrets []string) ([]string, error) {
 	if len(secrets) == 0 {
 		return nil, errors.New("no secrets to look for")
 	}
-	script := `f=$(mktemp); cat > "$f"; grep -rIlF -f "$f" --exclude="$(basename "$f")" "$HOME" /tmp 2>/dev/null; rm -f "$f"; true`
+	// -xdev keeps the search on the VM's own disk: the host's directories mounted under $HOME (a ~/.m2/repository of
+	// tens of GB, say) are other filesystems. The rootless Docker data directory is pruned too: it is tens of GB of
+	// image layers and volumes, mostly unreadable to the user. Scanning both with grep -r took minutes.
+	script := `f=$(mktemp); cat > "$f"; find "$HOME" /tmp -xdev -path "$HOME/.local/share/docker" -prune -o -type f ! -path "$f" -print0 2>/dev/null | xargs -0 -r grep -IlF -f "$f" 2>/dev/null; rm -f "$f"; true`
 	out, err := lima.Pipe(instance, []byte(strings.Join(secrets, "\n")+"\n"), "bash", "-c", script)
 	if err != nil {
 		return nil, err
