@@ -743,7 +743,9 @@ func hasAnyFlag(args []string, names ...string) bool {
 //	ask       Claude Code's normal prompts.
 //	edits     file edits are accepted; other actions still ask.
 //	auto      Claude Code's own auto mode: a classifier decides per action. Needs a provider that supports it.
-//	allowlist never asks: tools on the allow list run, everything else is denied and reported to the agent.
+//	allowlist never asks: tools on the allow list run, everything else is denied and reported to the agent. The list is
+//	          sized so that ordinary development work does not stall; the VM, not this list, is the security boundary.
+//	          What stays off it on purpose: rm, and whatever leaves the VM (git push, network writes).
 //	full      everything runs without asking (whether deny rules still apply must be verified on the installed version).
 func autonomyArgsClaude(level string, user []string) []string {
 	if hasAnyFlag(user, "--permission-mode", "--dangerously-skip-permissions", "--allowedTools", "--allowed-tools") {
@@ -756,7 +758,11 @@ func autonomyArgsClaude(level string, user []string) []string {
 		return []string{"--permission-mode", "dontAsk", "--allowedTools", loggedAllow() + " " +
 			"Read Edit Write Glob Grep Bash(mise install:*) Bash(mise ls:*) Bash(mise run:*) Bash(ast-grep:*) Bash(rg:*) Bash(fd:*) Bash(jq:*) " +
 			"Bash(git add:*) Bash(git commit:*) Bash(git status:*) Bash(git diff:*) Bash(git log:*) Bash(git show:*) " +
-			"Bash(docker:*) Bash(ls:*) Bash(cat:*) Bash(head:*) Bash(tail:*) Bash(sed:*) Bash(wc:*) Bash(mkdir:*) Bash(tree:*)"}
+			"Bash(docker:*) Bash(ls:*) Bash(cat:*) Bash(head:*) Bash(tail:*) Bash(sed:*) Bash(wc:*) Bash(mkdir:*) Bash(tree:*) " +
+			"Bash(grep:*) Bash(find:*) Bash(git branch:*) Bash(git switch:*) Bash(git checkout:*) Bash(git stash:*) " +
+			"Bash(pwd:*) Bash(cd:*) Bash(echo:*) Bash(printf:*) Bash(sort:*) Bash(uniq:*) Bash(cut:*) Bash(tr:*) Bash(diff:*) " +
+			"Bash(stat:*) Bash(file:*) Bash(du:*) Bash(df:*) Bash(which:*) Bash(basename:*) Bash(dirname:*) Bash(realpath:*) " +
+			"Bash(date:*) Bash(test:*) Bash(true:*) Bash(touch:*) Bash(cp:*) Bash(mv:*)"}
 	case "auto":
 		return []string{"--permission-mode", "auto"}
 	case "full":
