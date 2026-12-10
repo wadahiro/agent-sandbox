@@ -615,7 +615,9 @@ func cmdRun(args []string) error {
 	switch agent {
 	case "claude":
 		// The environment lives in the claude-PROVIDER command, so that typing it inside the VM behaves the same.
+		// asb run has already put the autonomy flags into the arguments (and honours -autonomy), so the wrapper must not add the VM's.
 		script = `cd "$1" 2>/dev/null || cd "$HOME"; shift
+export ASB_AUTONOMY_APPLIED=1
 exec "$HOME/.local/bin/` + claudeWrapperName(*provider) + `" "$@"`
 	case "codex":
 		script = `cd "$1" 2>/dev/null || cd "$HOME"; shift

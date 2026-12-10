@@ -17,7 +17,7 @@ func litellmProvider() *vm.Provider {
 }
 
 func TestSaaSWrapperKeepsTheOriginalDirectoryAndSetsNoGateway(t *testing.T) {
-	w := claudeWrapper("dev", vm.SaaS, nil, "")
+	w := claudeWrapper("dev", vm.SaaS, nil, "", "")
 	for _, want := range []string{`CLAUDE_CONFIG_DIR="$HOME/.asb/claude"`, `NODE_EXTRA_CA_CERTS="$HOME/.asb/ca.pem"`, "asb-wt-env", wrapperMarker, "export ASB_PROJECT='dev'"} {
 		if !strings.Contains(w, want) {
 			t.Errorf("missing %q in:\n%s", want, w)
@@ -31,7 +31,7 @@ func TestSaaSWrapperKeepsTheOriginalDirectoryAndSetsNoGateway(t *testing.T) {
 }
 
 func TestGatewayWrapperUsesItsOwnDirectoryAndTheDummyKey(t *testing.T) {
-	w := claudeWrapper("dev", "litellm", litellmProvider(), "sk-asb-dummy-abc")
+	w := claudeWrapper("dev", "litellm", litellmProvider(), "sk-asb-dummy-abc", "")
 	for _, want := range []string{
 		`CLAUDE_CONFIG_DIR="$HOME/.asb/claude-litellm"`,
 		"ANTHROPIC_BASE_URL='http://gw.example.com'",
@@ -64,7 +64,7 @@ func TestWrappersAreValidShellAndExportWhatTheyPromise(t *testing.T) {
 	os.WriteFile(filepath.Join(bin, "asb-wt-env"), []byte("#!/bin/sh\n:\n"), 0o755)
 	for provider, pv := range map[string]*vm.Provider{vm.SaaS: nil, "litellm": litellmProvider()} {
 		script := filepath.Join(dir, "claude-"+provider)
-		if err := os.WriteFile(script, []byte(claudeWrapper("dev", provider, pv, "sk-asb-dummy-abc")), 0o755); err != nil {
+		if err := os.WriteFile(script, []byte(claudeWrapper("dev", provider, pv, "sk-asb-dummy-abc", "")), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.Command("bash", script, "--version")
@@ -112,11 +112,48 @@ func TestWrapperWorksBeforeAsbWtEnvHasBeenInstalled(t *testing.T) {
 	os.MkdirAll(bin, 0o755)
 	os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho started\n"), 0o755)
 	script := filepath.Join(dir, "claude-saas")
-	os.WriteFile(script, []byte(claudeWrapper("dev", vm.SaaS, nil, "")), 0o755)
+	os.WriteFile(script, []byte(claudeWrapper("dev", vm.SaaS, nil, "", "")), 0o755)
 	cmd := exec.Command("bash", script)
 	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
 	out, err := cmd.CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "started" {
 		t.Fatalf("typing claude-saas in a VM that asb run has not prepared yet must still start Claude Code: %v %q", err, out)
+	}
+}
+
+func TestWrapperAppliesTheAutonomyOfTheVMUnlessTheCallerHasItsOwn(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	bin := filepath.Join(home, ".local", "bin")
+	os.MkdirAll(bin, 0o755)
+	os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\"\n"), 0o755)
+	script := filepath.Join(dir, "claude-saas")
+	run := func(autonomy string, env []string, args ...string) string {
+		os.WriteFile(script, []byte(claudeWrapper("dev", vm.SaaS, nil, "", autonomy)), 0o755)
+		cmd := exec.Command("bash", append([]string{script}, args...)...)
+		cmd.Env = append([]string{"HOME=" + home, "PATH=/usr/bin:/bin"}, env...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if got := run("edits", nil, "hello"); got != "hello --permission-mode acceptEdits" {
+		t.Errorf("edits: %q", got)
+	}
+	if got := run("ask", nil, "hello"); got != "hello" {
+		t.Errorf("ask adds nothing: %q", got)
+	}
+	if got := run("", nil, "hello"); got != "hello" {
+		t.Errorf("unset means ask: %q", got)
+	}
+	if got := run("full", nil, "--permission-mode", "plan"); got != "--permission-mode plan" {
+		t.Errorf("the caller's own flag wins: %q", got)
+	}
+	if got := run("full", []string{"ASB_AUTONOMY_APPLIED=1"}, "x"); got != "x" {
+		t.Errorf("asb run has applied its own: %q", got)
+	}
+	if got := run("allowlist", nil, "hello"); !strings.HasPrefix(got, "hello --permission-mode dontAsk --allowedTools ") || !strings.Contains(got, "Bash(git checkout:*)") {
+		t.Errorf("allowlist: %q", got)
 	}
 }
