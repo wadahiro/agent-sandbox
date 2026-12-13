@@ -86,6 +86,7 @@ type injectRule struct {
 	dummy   string
 	tok     TokenSource
 	paths   []string
+	ownAuth []string // see InjectConfig.OwnAuthPaths
 	private bool
 	handler http.Handler // https only (relays the decrypted request upstream)
 }
@@ -400,7 +401,7 @@ func (s *Server) newProfile(pc ProfileConfig) (*profile, error) {
 		if err != nil {
 			return nil, err
 		}
-		r := &injectRule{host: normHost(in.Host), port: port, scheme: in.Scheme, dummy: in.DummyFile, tok: tok, paths: in.Paths, private: in.Private}
+		r := &injectRule{host: normHost(in.Host), port: port, scheme: in.Scheme, dummy: in.DummyFile, tok: tok, paths: in.Paths, ownAuth: in.OwnAuthPaths, private: in.Private}
 		if in.Scheme == "https" {
 			r.handler = p.interceptHandler(r)
 		}
@@ -592,6 +593,9 @@ func (p *profile) authorize(w http.ResponseWriter, r *http.Request, rule *inject
 		return "", false
 	}
 	if subtle.ConstantTimeCompare([]byte(auth), []byte("Bearer "+strings.TrimSpace(string(d)))) != 1 {
+		if pathAllowed(rule.ownAuth, path) {
+			return "", true // a credential the service issued to the client itself: nothing of ours to swap
+		}
 		p.log.Info("inject", "host", rule.host, "path", path, "action", "deny-dummy", "auth", h8(auth))
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return "", false

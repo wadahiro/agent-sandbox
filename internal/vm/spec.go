@@ -436,7 +436,11 @@ var (
 		"/api/claude_code_penguin_mode", "/api/claude_cli/bootstrap", "/api/directory/server-urls", "/api/event_logging/*",
 		// /remote-control: the session registers an environment and then receives its work through these.
 		"/v1/environment_providers", "/v1/code/*"}
-	codexPaths = []string{"/backend-api/wham/*", "/backend-api/codex/*", "/backend-api/ps/*"}
+	// claudeOwnAuthPaths: the worker of /remote-control authenticates with a per-session token that Anthropic issues
+	// to it, not with the login token, so the dummy check cannot apply there. This lets any client send any
+	// credential to these paths, which is the price of /remote-control (the agent could address another session).
+	claudeOwnAuthPaths = []string{"/v1/code/sessions/*"}
+	codexPaths         = []string{"/backend-api/wham/*", "/backend-api/codex/*", "/backend-api/ps/*"}
 )
 
 // loginHosts are the hosts an agent needs while its login window is open.
@@ -460,7 +464,7 @@ func (s Spec) Profile() (proxy.ProfileConfig, error) {
 	if s.agent("claude").LoggedIn {
 		pc.Allow = append(pc.Allow, proxy.AllowConfig{Host: `^claude\.ai$`, Ports: []int{443}}, proxy.AllowConfig{Host: `^downloads\.claude\.ai$`, Ports: []int{443}})
 		pc.Inject = append(pc.Inject, proxy.InjectConfig{Host: "api.anthropic.com", Scheme: "https",
-			DummyFile: keeper.DummyClaude(s.Name), Token: proxy.TokenConfig{Kind: "claude-oauth", Path: keeper.ClaudeCreds(s.Name)}, Paths: claudePaths})
+			DummyFile: keeper.DummyClaude(s.Name), Token: proxy.TokenConfig{Kind: "claude-oauth", Path: keeper.ClaudeCreds(s.Name)}, Paths: claudePaths, OwnAuthPaths: claudeOwnAuthPaths})
 	}
 	if s.agent("codex").LoggedIn {
 		pc.Inject = append(pc.Inject, proxy.InjectConfig{Host: "chatgpt.com", Scheme: "https",

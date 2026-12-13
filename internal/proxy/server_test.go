@@ -62,7 +62,7 @@ func newLLMEnv(t *testing.T, h http.Handler, tokenKind, tokenPath string, mod fu
 	}
 	pc := ProfileConfig{Inject: []InjectConfig{{
 		Host: "api.test", Scheme: "https", DummyFile: dummy, Token: TokenConfig{Kind: tokenKind, Path: tokenPath},
-		Paths: []string{"/v1/messages", "/api/*", "/ws"},
+		Paths: []string{"/v1/messages", "/api/*", "/ws"}, OwnAuthPaths: []string{"/api/own/*"},
 	}}}
 	s, addr := startProxy(t, pc, false, func(s *Server) {
 		s.UpstreamRoots = pool
@@ -141,6 +141,26 @@ func TestInjectDenials(t *testing.T) {
 	}
 	if n := e.seen.count(); n != 0 {
 		t.Fatalf("rejected requests reached upstream (%d)", n)
+	}
+}
+
+func TestOwnAuthPathsPassAForeignCredentialUnchanged(t *testing.T) {
+	e := newLLMEnv(t, okHandler(), "bearer-file", "", nil)
+	if res, _ := e.do(t, "POST", "/api/own/session", "Bearer issued-to-the-client"); res.StatusCode != 200 {
+		t.Fatalf("status=%d", res.StatusCode)
+	}
+	if h, _ := e.seen.last(); h.Get("Authorization") != "Bearer issued-to-the-client" {
+		t.Fatalf("Authorization that reached upstream = %q", h.Get("Authorization"))
+	}
+	// the dummy is still swapped there, and a foreign credential is still refused everywhere else
+	if res, _ := e.do(t, "POST", "/api/own/session", "Bearer "+dummyTok); res.StatusCode != 200 {
+		t.Fatalf("dummy: status=%d", res.StatusCode)
+	}
+	if h, _ := e.seen.last(); h.Get("Authorization") != "Bearer "+realTok {
+		t.Fatalf("the dummy was not swapped: %q", h.Get("Authorization"))
+	}
+	if res, _ := e.do(t, "POST", "/api/other", "Bearer issued-to-the-client"); res.StatusCode != 403 {
+		t.Fatalf("outside the own-auth paths: status=%d", res.StatusCode)
 	}
 }
 

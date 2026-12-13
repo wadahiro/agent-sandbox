@@ -93,7 +93,10 @@ type InjectConfig struct {
 	DummyFile string      `json:"dummy_file"`
 	Token     TokenConfig `json:"token"`
 	Paths     []string    `json:"paths"` // allowed paths (deny by default). A trailing * means prefix match
-	Private   bool        `json:"private"`
+	// OwnAuthPaths are the allowed paths on which a request may carry a credential other than the dummy. It is
+	// passed through unchanged (the dummy is still swapped for the real token). Same pattern syntax as Paths.
+	OwnAuthPaths []string `json:"own_auth_paths,omitempty"`
+	Private      bool     `json:"private"`
 }
 
 type TokenConfig struct {
