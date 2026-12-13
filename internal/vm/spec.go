@@ -433,7 +433,9 @@ func ParseAllow(s string) (proxy.AllowConfig, error) {
 // Paths the agents use on their API hosts (observed with the real clients; everything else is refused by the proxy).
 var (
 	claudePaths = []string{"/v1/messages", "/v1/mcp_servers", "/api/eval/*", "/api/oauth/organizations/*", "/api/organizations/*",
-		"/api/claude_code_penguin_mode", "/api/claude_cli/bootstrap", "/api/directory/server-urls", "/api/event_logging/*"}
+		"/api/claude_code_penguin_mode", "/api/claude_cli/bootstrap", "/api/directory/server-urls", "/api/event_logging/*",
+		// /remote-control: the session registers an environment and then receives its work through these.
+		"/v1/environment_providers", "/v1/code/*"}
 	codexPaths = []string{"/backend-api/wham/*", "/backend-api/codex/*", "/backend-api/ps/*"}
 )
 
