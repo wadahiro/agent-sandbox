@@ -68,7 +68,7 @@ func TestLimaYAMLIsValidAndLocksTheVMDown(t *testing.T) {
 		t.Errorf("vmType = %v", m["vmType"])
 	}
 	prov := m["provision"].([]any)
-	if len(prov) != FSCacheProvisionIndex+1 {
+	if len(prov) != PackagesProvisionIndex+1 {
 		t.Fatalf("provision entries = %d", len(prov))
 	}
 	lock := prov[0].(map[string]any)

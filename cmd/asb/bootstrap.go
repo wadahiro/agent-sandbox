@@ -90,3 +90,39 @@ func logFields(line string) map[string]string {
 	}
 	return m
 }
+
+// finishPackages records which declared apt packages the VM has now, and says which ones it lacks and why. The
+// window is already closed; a failure is reported but does not fail asb up, because the VM itself is usable.
+func finishPackages(spec *vm.Spec, since time.Time) {
+	if len(spec.Packages) == 0 {
+		spec.PackagesDone = nil
+		_ = spec.Save()
+		return
+	}
+	var done []string
+	for _, p := range spec.Packages {
+		if _, err := lima.Exec(spec.Instance(), "dpkg -s "+p+" >/dev/null 2>&1"); err == nil {
+			done = append(done, p)
+		}
+	}
+	spec.PackagesDone = done
+	if err := spec.Save(); err != nil {
+		fmt.Fprintf(os.Stderr, "asb: %v\n", err)
+	}
+	missing := spec.PackagesMissing()
+	if len(missing) == 0 {
+		fmt.Printf("packages installed: %s\n", strings.Join(spec.Packages, ", "))
+		return
+	}
+	fmt.Fprintf(os.Stderr, "asb: could not install %s in %q.\n", strings.Join(missing, ", "), spec.Name)
+	if out, err := lima.Exec(spec.Instance(), "tail -n 15 /var/log/asb-packages.log 2>&1"); err == nil && strings.TrimSpace(out) != "" {
+		fmt.Fprintf(os.Stderr, "--- end of /var/log/asb-packages.log in the VM\n%s\n---\n", strings.TrimSpace(out))
+	}
+	if f, err := os.Open(home.ProxyLog()); err == nil {
+		defer f.Close()
+		if hosts := deniedHosts(f, spec.Name, since); len(hosts) > 0 {
+			fmt.Fprintf(os.Stderr, "names the proxy refused while it ran: %s\n", strings.Join(hosts, ", "))
+		}
+	}
+	fmt.Fprintf(os.Stderr, "check the names (apt-cache policy NAME in the VM), then asb down %s && asb up to try again\n", spec.Name)
+}

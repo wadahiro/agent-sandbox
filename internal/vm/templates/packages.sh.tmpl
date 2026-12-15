@@ -1,0 +1,22 @@
+#!/bin/bash
+# asb: apt packages declared under packages: in asb.yaml. Runs as root on every boot and does nothing once they are all installed.
+# Why the egress switch: after the bootstrap root is exempt from the redirect to the asb proxy, so apt would bypass the
+# upstream proxy and the allow list. The bootstrap mode takes the exemption away, and asb opens the Ubuntu archives in the
+# proxy profile only for the length of the start that needs them. A package taken out of the list is not removed.
+set -u
+want="{{.Packages}}"
+[ -n "$want" ] || exit 0
+missing=""
+for p in $want; do
+  dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"
+done
+[ -n "$missing" ] || exit 0
+install -m 0644 /dev/null /var/log/asb-packages.log
+exec > >(tee -a /var/log/asb-packages.log) 2>&1
+trap '/usr/local/sbin/asb-egress' EXIT
+/usr/local/sbin/asb-egress bootstrap
+export DEBIAN_FRONTEND=noninteractive
+# A failure must not fail the boot (the VM would not come up); asb up reads the log and says which package is missing.
+apt-get update -qq || echo "asb: apt-get update failed" >&2
+apt-get install -y -qq $missing >/dev/null || echo "asb: apt-get install failed for:$missing" >&2
+exit 0

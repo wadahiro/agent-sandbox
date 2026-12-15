@@ -47,6 +47,8 @@ mounts_ro: [~/src/reference]
 # "host:guest" shows a directory at another path in the VM, for scripts that expect it there (guest: absolute,
 # under /home/USER/..., /mnt, /opt, /srv). Example: mounts: ['~/.m2/repository:/home/me.guest/.m2/repository']
 allow_presets: [mise, npm]
+mise_tools: [yq]                     # installed by asb up when missing, also in a new VM
+packages: [libxml2-utils]            # apt packages (xmllint); added later, the VM restarts once and installs what is missing
 upstream: http://localhost:3128      # optional: the host proxy reaches the internet through this proxy
 allow: ['^github\.com$:443']
 forwards: ["443:443"]               # guest:host
@@ -61,6 +63,8 @@ cd ~/asb/myproj && asb up   # creates the VM; run it again after editing the fil
 ```
 
 Mounts, forwards, CPUs and memory are applied by stopping the VM, changing it and starting it again (asb asks first; `-y` skips the question). The disk and everything installed in the VM stay. `vm_type` and `disk` can only change in a new VM. asb refuses to mount a directory that contains a project directory, so the agent cannot edit `asb.yaml`.
+
+`packages:` takes apt package names and works on a VM that already exists: edit the file, run `asb up`, and the VM restarts once. A root script in the VM installs what is missing with the Ubuntu archives open in the proxy profile for that one start only, then the egress rules close again. Taking a name out of the list does not uninstall it. If a name is wrong, `asb up` prints the end of `/var/log/asb-packages.log`; fix the name and run `asb down NAME && asb up`. CLI tools that are not apt packages go under `mise_tools: [yq, node@22]`: every `asb up` runs `mise use -g` for the ones the VM lacks (as the VM user, through the proxy, so `allow_presets: [mise]` is needed), and a new VM gets them from the same file.
 
 `claude_settings:` is applied to the settings of every Claude Code configuration in the VM (`claude` and each `claude-PROVIDER`), so a new VM gets the same settings. Maps are merged, lists are unioned and anything else replaces what is there; as lists are unioned, the permissions asb denies by default cannot be removed from here. It reloads without a restart.
 

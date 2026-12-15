@@ -24,18 +24,26 @@ import (
 // ProjectFile is the name of the file that declares a VM. It lives in a project directory that is never mounted.
 const ProjectFile = "asb.yaml"
 
+// MiseToolRE is what a mise tool spec may look like. The specs go into a shell command, so nothing else passes.
+var MiseToolRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:@._/+-]*$`)
+
 // ProjectConfig is asb.yaml as written. Memory and disk are in GiB; paths may start with ~ or be relative to the
 // project directory; forwards are "guest:host".
 type ProjectConfig struct {
-	Name         string   `yaml:"name"`
-	VMType       string   `yaml:"vm_type"`
-	CPUs         int      `yaml:"cpus"`
-	Memory       int      `yaml:"memory"`
-	Disk         int      `yaml:"disk"`
-	Mounts       []string `yaml:"mounts"`
-	MountsRO     []string `yaml:"mounts_ro"`
-	Upstream     string   `yaml:"upstream"`
-	Tools        []string `yaml:"tools"`
+	Name     string   `yaml:"name"`
+	VMType   string   `yaml:"vm_type"`
+	CPUs     int      `yaml:"cpus"`
+	Memory   int      `yaml:"memory"`
+	Disk     int      `yaml:"disk"`
+	Mounts   []string `yaml:"mounts"`
+	MountsRO []string `yaml:"mounts_ro"`
+	Upstream string   `yaml:"upstream"`
+	Tools    []string `yaml:"tools"`
+	// MiseTools are mise tool specs (yq, node@22, aqua:mikefarah/yq) that asb up installs with "mise use -g" when the
+	// VM does not have them, so that a new VM gets them too. They download through the proxy: allow_presets: [mise].
+	MiseTools []string `yaml:"mise_tools"`
+	// Packages are apt packages (xmllint is in libxml2-utils) installed as root at the start that follows the edit.
+	Packages     []string `yaml:"packages"`
 	Allow        []string `yaml:"allow"`
 	AllowPresets []string `yaml:"allow_presets"`
 	Forwards     []string `yaml:"forwards"`
@@ -72,6 +80,8 @@ type Declared struct {
 	Allow     []string
 	Upstream  string
 	Tools     []string // helper programs asb up installs into the VM when they are missing
+	Packages  []string // apt packages installed by a root provision script at start
+	MiseTools []string // installed by asb up through mise, as the VM user; not part of the stored VM
 	Autonomy  string
 	// ClaudeSettings is the claude_settings: map of asb.yaml, as parsed.
 	ClaudeSettings map[string]any
@@ -147,6 +157,18 @@ func (c ProjectConfig) resolve(dir string) (Declared, error) {
 		return d, err
 	}
 	d.Upstream = c.Upstream
+	for _, p := range c.Packages {
+		if !PackageNameRE.MatchString(p) {
+			return d, fmt.Errorf("packages: %q is not an apt package name", p)
+		}
+	}
+	d.Packages = c.Packages
+	for _, m := range c.MiseTools {
+		if !MiseToolRE.MatchString(m) {
+			return d, fmt.Errorf("mise_tools: %q is not a mise tool spec (for example yq or node@22)", m)
+		}
+	}
+	d.MiseTools = c.MiseTools
 	d.Tools = c.Tools
 	if c.Tools == nil { // not written at all: the default; "tools: []" asks for none
 		d.Tools = append([]string{}, KnownTools...)
@@ -490,6 +512,7 @@ func (s *Spec) Apply(d Declared) {
 	s.Providers, s.DefaultProvider = d.Providers, d.DefaultProvider
 	s.ClaudeSettings = d.ClaudeSettings
 	s.FSCacheTrimSec = d.FSCacheTrimSec
+	s.Packages = d.Packages
 }
 
 // MinFSCacheTrim keeps the timer from running so often that it slows the builds it is meant to help.
@@ -540,6 +563,9 @@ func PlanFor(stored Spec, d Declared) Plan {
 	}
 	if stored.FSCacheTrimSec != d.FSCacheTrimSec {
 		raise(Restart, "fs_cache_trim changed") // a root provision script installs the timer; Lima runs it at start
+	}
+	if !sameSet(stored.Packages, d.Packages) {
+		raise(Restart, "packages changed") // a root provision script installs them; Lima runs it at start
 	}
 	if !sameSet(stored.Allow, d.Allow) {
 		raise(ProfileOnly, "allow list changed")
@@ -649,8 +675,17 @@ func (s Spec) LimaEditArgs() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	packages, err := s.PackagesScript()
+	if err != nil {
+		return nil, err
+	}
+	pkj, err := json.Marshal(map[string]string{"mode": "system", "script": packages})
+	if err != nil {
+		return nil, err
+	}
 	return []string{
 		"--set", ".mounts = " + string(mj),
+		"--set", fmt.Sprintf(".provision[%d] = %s", PackagesProvisionIndex, pkj),
 		// Only this entry of the provision list: the lockdown scripts before it stay exactly as the VM was created.
 		"--set", fmt.Sprintf(".provision[%d] = %s", FSCacheProvisionIndex, fsj),
 		"--set", ".portForwards = " + string(fj),
@@ -712,6 +747,8 @@ func projectTemplate(name string, mounts, mountsRO []string) string {
 		list("mounts_ro", mountsRO, "~/src/reference") +
 		"# upstream: http://localhost:3128   # proxy the host's asb proxy uses to reach the internet (resolved on the host); direct = none\n" +
 		"# tools: [ast-grep, mise]   # installed into the VM by asb up when missing (this is the default; [] for none)\n" +
+		"# mise_tools: [yq]   # installed with mise use -g by asb up when missing, also in a new VM; needs allow_presets: [mise]\n" +
+		"# packages: [libxml2-utils]   # apt packages, installed at the start after you edit this (the VM restarts once); never removed\n" +
 		"# allow_presets: [mise, npm]   # " + presetNamesList() + "\n" +
 		"# allow: ['^github\\.com$:443']\n" +
 		"# forwards: [\"443:443\"]        # guest:host\n" +

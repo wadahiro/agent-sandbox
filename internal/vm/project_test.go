@@ -197,8 +197,8 @@ func TestLimaEditArgsSetOnlyWhatAsbYamlControls(t *testing.T) {
 		}
 	}
 	for _, l := range strings.Split(joined, "\n") {
-		if strings.Contains(l, ".provision") && !strings.HasPrefix(l, ".provision[5] =") {
-			t.Errorf("only the cache-trim provision entry may be set, the lockdown scripts must not be touched: %.60s", l)
+		if strings.Contains(l, ".provision") && !strings.HasPrefix(l, ".provision[5] =") && !strings.HasPrefix(l, ".provision[6] =") {
+			t.Errorf("only the cache-trim and packages provision entries may be set, the lockdown scripts must not be touched: %.60s", l)
 		}
 	}
 	s.Mounts = nil
@@ -580,5 +580,47 @@ func TestClaudeSettingsAreReadAndDoNotLookChangedAfterAJSONRoundTrip(t *testing.
 	}
 	if got := PlanFor(stored, p.Declared).Change; got != Unchanged {
 		t.Fatalf("an unchanged claude_settings is seen as %v", got)
+	}
+}
+
+func TestPackagesNeedARestartAndOnlyAptNamesPass(t *testing.T) {
+	_, dir := projectEnv(t, "name: p\npackages: [libxml2-utils, jq]\nmise_tools: [yq, node@22]\n")
+	p, err := LoadProject(dir)
+	if err != nil || len(p.Packages) != 2 || len(p.MiseTools) != 2 {
+		t.Fatalf("%+v %v", p.Declared, err)
+	}
+	stored := p.NewSpec(0)
+	if PlanFor(stored, p.Declared).Change != Unchanged {
+		t.Error("same declaration")
+	}
+	if !stored.PackagesPending() {
+		t.Error("nothing is installed yet, so the archives must be opened at the next start")
+	}
+	stored.PackagesDone = []string{"libxml2-utils", "jq", "removed-later"}
+	if stored.PackagesPending() {
+		t.Error("a package taken out of the list must not keep the window opening")
+	}
+	more := p.Declared
+	more.Packages = append([]string{"yq"}, more.Packages...)
+	if pl := PlanFor(stored, more); pl.Change != Restart {
+		t.Errorf("%+v", pl)
+	}
+	for _, bad := range []string{`["a;b"]`, `["$(id)"]`, `["Foo"]`, `["-y"]`} {
+		_, d := projectEnv(t, "name: p\npackages: "+bad+"\n")
+		if _, err := LoadProject(d); err == nil {
+			t.Errorf("packages %s must be refused", bad)
+		}
+		_, d = projectEnv(t, "name: p\nmise_tools: "+bad+"\n")
+		if _, err := LoadProject(d); err == nil && bad != `["Foo"]` {
+			t.Errorf("mise_tools %s must be refused", bad)
+		}
+	}
+	y, err := stored.LimaYAML()
+	if err != nil || !strings.Contains(string(y), `want="libxml2-utils jq"`) {
+		t.Errorf("the install script is part of a new VM's definition: %v", err)
+	}
+	args, err := stored.LimaEditArgs()
+	if err != nil || !strings.Contains(strings.Join(args, "\n"), ".provision[6] =") {
+		t.Errorf("an existing VM gets the script by limactl edit: %v", err)
 	}
 }

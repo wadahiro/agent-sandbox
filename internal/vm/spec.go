@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -123,6 +124,9 @@ type Spec struct {
 	// BootstrapPending is true from the creation of the VM until its first-boot installation (packages, Docker) has
 	// been seen to finish. BootstrapOpen records that the hosts of BootstrapAllow are in the proxy profile right now;
 	// asb up closes it again whether or not the installation succeeded, and also if asb was killed in between.
+	// Packages are the apt packages asb.yaml declares; PackagesDone are those seen installed after the last start.
+	Packages         []string  `json:"packages,omitempty"`
+	PackagesDone     []string  `json:"packages_done,omitempty"`
 	BootstrapPending bool      `json:"bootstrap_pending,omitempty"`
 	BootstrapOpen    bool      `json:"bootstrap_open,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
@@ -346,17 +350,56 @@ func (s Spec) LimaYAML() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	packages, err := s.PackagesScript()
+	if err != nil {
+		return nil, err
+	}
 	out, err := render("lima.yaml.tmpl", struct {
 		Spec
-		Lockdown, Bootstrap, Apply, UserDocker, FSCache string
-		VMTypeName, MountTypeName                       string
-	}{s, lockdown, bootstrap, apply, userdocker, fscache, s.EffectiveVMType(), s.MountType()})
+		Lockdown, Bootstrap, Apply, UserDocker, FSCache, PackagesScript string
+		VMTypeName, MountTypeName                                       string
+	}{s, lockdown, bootstrap, apply, userdocker, fscache, packages, s.EffectiveVMType(), s.MountType()})
 	return []byte(out), err
 }
 
 // FSCacheProvisionIndex is the position of the cache-trim script among the provision entries of the Lima definition.
 // It is the last one, so an instance created before it existed gets it by setting that index (see LimaEditArgs).
 const FSCacheProvisionIndex = 5
+
+// PackagesProvisionIndex is the position of the apt packages script, after the cache-trim one. An instance created
+// before it existed gets it by setting that index (see LimaEditArgs).
+const PackagesProvisionIndex = 6
+
+// PackageNameRE is what an apt package name may look like. The names go into a shell script, so nothing else passes.
+var PackageNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]+$`)
+
+// PackagesScript renders the provision script that installs the declared apt packages that are missing.
+func (s Spec) PackagesScript() (string, error) {
+	for _, p := range s.Packages {
+		if !PackageNameRE.MatchString(p) {
+			return "", fmt.Errorf("package %q is not an apt package name", p)
+		}
+	}
+	out, err := render("packages.sh.tmpl", struct{ Packages string }{strings.Join(s.Packages, " ")})
+	return strings.TrimRight(out, "\n"), err
+}
+
+// PackagesMissing lists the declared packages not seen installed.
+func (s Spec) PackagesMissing() []string {
+	var out []string
+	for _, p := range s.Packages {
+		if !slices.Contains(s.PackagesDone, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// PackagesPending reports whether a declared package has not been seen installed, so that the next start needs the
+// Ubuntu archives in the proxy profile.
+func (s Spec) PackagesPending() bool {
+	return len(s.PackagesMissing()) > 0
+}
 
 // FSCacheScript renders the provision script that installs (or, with no interval, removes) the cache-trim timer.
 func (s Spec) FSCacheScript() (string, error) {

@@ -193,8 +193,10 @@ func cmdUp(args []string) error {
 	case "Stopped":
 		// Until the installation of packages and Docker has been seen to finish, its hosts are allowed for the length
 		// of this start, and only then.
+		// The same window serves the apt packages asb.yaml declares and the VM has not got yet.
 		began := time.Now()
-		if spec.BootstrapPending {
+		window := spec.BootstrapPending || spec.PackagesPending()
+		if window {
 			if err := setBootstrapWindow(&spec, true); err != nil {
 				return err
 			}
@@ -204,16 +206,27 @@ func cmdUp(args []string) error {
 			if err := finishBootstrap(&spec, startErr == nil, began); err != nil && startErr == nil {
 				return err
 			}
+		} else if window {
+			if err := setBootstrapWindow(&spec, false); err != nil && startErr == nil {
+				return err
+			}
 		}
 		if startErr != nil {
 			return lima.ExplainStartError(startErr)
+		}
+		if window {
+			finishPackages(&spec, began)
 		}
 	case "Running":
 	default:
 		return fmt.Errorf("the VM is in state %q", st)
 	}
+	if st == "Running" && spec.PackagesPending() {
+		fmt.Fprintf(os.Stderr, "asb: packages not installed yet (%s); the VM installs them when it starts: asb down %s && asb up\n", strings.Join(spec.PackagesMissing(), ", "), name)
+	}
 	if proj != nil {
 		ensureTools(spec, proj.Tools)
+		ensureMiseTools(spec, proj.MiseTools)
 	}
 	prepareClaudeCommands(spec)
 	restorePublished(spec)

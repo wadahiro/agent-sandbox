@@ -212,6 +212,21 @@ func ensureTools(spec vm.Spec, tools []string) {
 	}
 }
 
+// ensureMiseTools installs the mise tools asb.yaml lists that the VM does not have yet, as the VM user, so the
+// downloads go through the proxy like everything else. A failure is reported and does not undo the start of the VM.
+func ensureMiseTools(spec vm.Spec, tools []string) {
+	for _, t := range tools {
+		mise := `"$HOME/.local/bin/mise"`
+		if _, err := lima.Exec(spec.Instance(), mise+" where '"+t+"' >/dev/null 2>&1"); err == nil {
+			continue
+		}
+		fmt.Printf("installing %s with mise...\n", t)
+		if out, err := lima.Exec(spec.Instance(), mise+" use -g '"+t+"' 2>&1"); err != nil {
+			fmt.Fprintf(os.Stderr, "asb: could not install %s with mise: %v\n%s\n(is allow_presets: [mise] set? retry: asb up)\n", t, err, strings.TrimSpace(out))
+		}
+	}
+}
+
 func isTool(a string) bool {
 	for _, k := range knownTools {
 		if k == a {
