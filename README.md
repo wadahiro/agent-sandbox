@@ -52,6 +52,8 @@ allow: ['^github\.com$:443']
 forwards: ["443:443"]               # guest:host
 autonomy: ask
 fs_cache_trim: 10m                  # optional, default off: see "Known limits"
+claude_settings:                    # optional: merged into Claude Code's settings.json in the VM at every asb up
+  attribution: {commit: "", pr: ""} # for example: no "Co-Authored-By" trailer
 ```
 
 ```sh
@@ -59,6 +61,8 @@ cd ~/asb/myproj && asb up   # creates the VM; run it again after editing the fil
 ```
 
 Mounts, forwards, CPUs and memory are applied by stopping the VM, changing it and starting it again (asb asks first; `-y` skips the question). The disk and everything installed in the VM stay. `vm_type` and `disk` can only change in a new VM. asb refuses to mount a directory that contains a project directory, so the agent cannot edit `asb.yaml`.
+
+`claude_settings:` is applied to the settings of every Claude Code configuration in the VM (`claude` and each `claude-PROVIDER`), so a new VM gets the same settings. Maps are merged, lists are unioned and anything else replaces what is there; as lists are unioned, the permissions asb denies by default cannot be removed from here. It reloads without a restart.
 
 ## Claude Code: the vendor's SaaS and a gateway side by side
 

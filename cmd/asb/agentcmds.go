@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -697,6 +698,9 @@ touch "$D/CLAUDE.md"; grep -qxF '@asb/guidance.md' "$D/CLAUDE.md" || printf '\n@
 	if _, err := lima.Pipe(instance, settingsDefaults, "python3", "-c", mergeSettingsPy); err != nil {
 		return err
 	}
+	if err := applyClaudeSettings(spec, "~/.asb/claude/settings.json"); err != nil {
+		return err
+	}
 	return syncProviders(spec)
 }
 
@@ -720,6 +724,48 @@ def merge(a, b):
             a[k] += [x for x in v if x not in a[k]]
 merge(cur, new)
 # A unique temporary file in the same directory: two sessions may start at the same moment.
+os.makedirs(os.path.dirname(p), exist_ok=True)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p), prefix=".settings-")
+with os.fdopen(fd, "w") as f:
+    json.dump(cur, f, indent=2)
+os.chmod(tmp, 0o644)
+os.replace(tmp, p)
+`
+
+// applyClaudeSettings writes the claude_settings: of asb.yaml into a settings.json of the VM. Unlike the defaults it
+// wins over what is there, so that a new VM ends up with the same settings; lists are still unioned, so the
+// permissions asb itself denies cannot be removed from here.
+func applyClaudeSettings(spec vm.Spec, path string) error {
+	if len(spec.ClaudeSettings) == 0 {
+		return nil
+	}
+	body, err := json.Marshal(spec.ClaudeSettings)
+	if err != nil {
+		return fmt.Errorf("claude_settings: %w", err)
+	}
+	_, err = lima.Pipe(spec.Instance(), body, "python3", "-c", overrideSettingsPy, path)
+	return err
+}
+
+// overrideSettingsPy is mergeSettingsPy with the other precedence: keys given on stdin replace what is in
+// settings.json (maps are merged, lists are unioned).
+const overrideSettingsPy = `
+import json, os, sys, tempfile
+p = os.path.expanduser(sys.argv[1])
+new = json.load(sys.stdin)
+try:
+    cur = json.load(open(p))
+except FileNotFoundError:
+    cur = {}
+def merge(a, b):
+    for k, v in b.items():
+        if isinstance(a.get(k), dict) and isinstance(v, dict):
+            merge(a[k], v)
+        elif isinstance(a.get(k), list) and isinstance(v, list):
+            a[k] += [x for x in v if x not in a[k]]
+        else:
+            a[k] = v
+merge(cur, new)
 os.makedirs(os.path.dirname(p), exist_ok=True)
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p), prefix=".settings-")
 with os.fdopen(fd, "w") as f:

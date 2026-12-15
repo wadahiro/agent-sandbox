@@ -114,6 +114,7 @@ type Spec struct {
 	// FSCacheTrimSec is the interval of the timer that drops the guest's inode caches (0 = none).
 	FSCacheTrimSec  int                 `json:"fs_cache_trim_sec,omitempty"`
 	Providers       map[string]Provider `json:"providers,omitempty"`
+	ClaudeSettings  map[string]any      `json:"claude_settings,omitempty"` // merged into every Claude settings.json at "asb up"
 	DefaultProvider string              `json:"default_provider,omitempty"`
 	// Agents records what was installed and logged in. LoginWindow names the agent whose login window is open
 	// (the proxy profile is then the permissive login profile); anything non-empty and found later is stale.

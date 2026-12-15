@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,8 +134,11 @@ func TestPlanForClassifiesChanges(t *testing.T) {
 		edit func(*Declared)
 		want Change
 	}{
-		"allow":      {func(d *Declared) { d.Allow = []string{`^github\.com$`} }, ProfileOnly},
-		"autonomy":   {func(d *Declared) { d.Autonomy = "edits" }, ProfileOnly},
+		"allow":    {func(d *Declared) { d.Allow = []string{`^github\.com$`} }, ProfileOnly},
+		"autonomy": {func(d *Declared) { d.Autonomy = "edits" }, ProfileOnly},
+		"claude settings": {func(d *Declared) {
+			d.ClaudeSettings = map[string]any{"attribution": map[string]any{"commit": ""}}
+		}, ProfileOnly},
 		"mount":      {func(d *Declared) { d.Mounts = []Mount{{Path: filepath.Join(root, "a"), Writable: true}} }, Restart},
 		"mount mode": {func(d *Declared) { d.Mounts = []Mount{{Path: filepath.Join(root, "a")}} }, Restart},
 		"forward":    {func(d *Declared) { d.Forwards = []Forward{{Guest: 8080, Host: 18080}} }, Restart},
@@ -556,5 +560,25 @@ func TestFSCacheTrimIsOffByDefaultAndNeedsARestart(t *testing.T) {
 	y, _ = stored.LimaYAML()
 	if !strings.Contains(string(y), "secs=0") {
 		t.Error("with no interval the script removes the timer")
+	}
+}
+
+func TestClaudeSettingsAreReadAndDoNotLookChangedAfterAJSONRoundTrip(t *testing.T) {
+	_, dir := projectEnv(t, "claude_settings:\n  attribution: {commit: \"\", pr: \"\"}\n  cleanupPeriodDays: 7\n")
+	p, err := LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ClaudeSettings["cleanupPeriodDays"] != 7 {
+		t.Fatalf("%v", p.ClaudeSettings)
+	}
+	// the spec is stored as JSON, where 7 comes back as a float64: that must not count as an edit at every "asb up"
+	b, _ := json.Marshal(p.NewSpec(1))
+	var stored Spec
+	if err := json.Unmarshal(b, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if got := PlanFor(stored, p.Declared).Change; got != Unchanged {
+		t.Fatalf("an unchanged claude_settings is seen as %v", got)
 	}
 }

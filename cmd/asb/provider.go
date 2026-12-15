@@ -152,6 +152,9 @@ done`, n)); err != nil {
 		if _, err := lima.Pipe(instance, settingsDefaults, "python3", "-c", mergeSettingsPy, "~/.asb/claude-"+n+"/settings.json"); err != nil {
 			return err
 		}
+		if err := applyClaudeSettings(spec, "~/.asb/claude-"+n+"/settings.json"); err != nil {
+			return err
+		}
 	}
 	names := make([]string, 0, len(scripts))
 	for n := range scripts {

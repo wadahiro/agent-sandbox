@@ -40,6 +40,9 @@ type ProjectConfig struct {
 	AllowPresets []string `yaml:"allow_presets"`
 	Forwards     []string `yaml:"forwards"`
 	Autonomy     string   `yaml:"autonomy"`
+	// ClaudeSettings is merged into the settings.json of every Claude Code configuration in the VM at each "asb up",
+	// so that it survives a new VM: maps are merged, lists are unioned, anything else is replaced.
+	ClaudeSettings map[string]any `yaml:"claude_settings"`
 	// FSCacheTrim is a duration such as 10m: how often the VM drops its cached directory entries and inodes, so that the
 	// host's table of file descriptors and vnodes does not stay full of what a build read once. Default: never.
 	FSCacheTrim string `yaml:"fs_cache_trim"`
@@ -70,7 +73,9 @@ type Declared struct {
 	Upstream  string
 	Tools     []string // helper programs asb up installs into the VM when they are missing
 	Autonomy  string
-	Providers map[string]Provider
+	// ClaudeSettings is the claude_settings: map of asb.yaml, as parsed.
+	ClaudeSettings map[string]any
+	Providers      map[string]Provider
 	// FSCacheTrimSec is 0 or at least MinFSCacheTrimSec.
 	FSCacheTrimSec int
 	// DefaultProvider is always set: SaaS or a key of Providers.
@@ -119,7 +124,7 @@ func LoadProject(dir string) (Project, error) {
 }
 
 func (c ProjectConfig) resolve(dir string) (Declared, error) {
-	d := Declared{Name: c.Name, VMType: c.VMType, CPUs: c.CPUs, MemoryGiB: c.Memory, DiskGiB: c.Disk, Autonomy: c.Autonomy}
+	d := Declared{Name: c.Name, VMType: c.VMType, CPUs: c.CPUs, MemoryGiB: c.Memory, DiskGiB: c.Disk, Autonomy: c.Autonomy, ClaudeSettings: c.ClaudeSettings}
 	if d.Name == "" {
 		d.Name = strings.ToLower(filepath.Base(dir))
 	}
@@ -483,6 +488,7 @@ func (s *Spec) Apply(d Declared) {
 	s.Name, s.VMType, s.CPUs, s.MemoryGiB = d.Name, d.VMType, d.CPUs, d.MemoryGiB
 	s.Mounts, s.Forwards, s.Allow, s.Autonomy, s.Upstream = d.Mounts, d.Forwards, d.Allow, d.Autonomy, d.Upstream
 	s.Providers, s.DefaultProvider = d.Providers, d.DefaultProvider
+	s.ClaudeSettings = d.ClaudeSettings
 	s.FSCacheTrimSec = d.FSCacheTrimSec
 }
 
@@ -543,6 +549,9 @@ func PlanFor(stored Spec, d Declared) Plan {
 	}
 	if stored.Autonomy != d.Autonomy {
 		raise(ProfileOnly, "autonomy changed")
+	}
+	if !sameJSON(stored.ClaudeSettings, d.ClaudeSettings) {
+		raise(ProfileOnly, "claude_settings changed")
 	}
 	if !reflect.DeepEqual(emptyIfNil(stored.Providers), emptyIfNil(d.Providers)) {
 		raise(ProfileOnly, "providers changed")
@@ -706,7 +715,9 @@ func projectTemplate(name string, mounts, mountsRO []string) string {
 		"# allow_presets: [mise, npm]   # " + presetNamesList() + "\n" +
 		"# allow: ['^github\\.com$:443']\n" +
 		"# forwards: [\"443:443\"]        # guest:host\n" +
-		"# autonomy: ask               # " + strings.Join(AutonomyLevels, ", ") + "\n"
+		"# autonomy: ask               # " + strings.Join(AutonomyLevels, ", ") + "\n" +
+		"# claude_settings:            # merged into Claude Code's settings.json in the VM at every asb up\n" +
+		"#   attribution: {commit: \"\", pr: \"\"}\n"
 }
 
 func presetNamesList() string {
@@ -731,4 +742,12 @@ func effectiveDefaultProvider(s string) string {
 		return SaaS
 	}
 	return s
+}
+
+// sameJSON compares two values by their JSON form: the stored spec went through JSON (numbers became float64), the
+// declaration came from YAML (integers), and reflect.DeepEqual would call them different at every "asb up".
+func sameJSON(a, b any) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
 }
